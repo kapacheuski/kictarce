@@ -170,6 +170,11 @@ function mixHexString(a: string, b: string, t: number): string {
   return '#' + mixColor(a, b, t).toString(16).padStart(6, '0');
 }
 
+/** Track net names sit inside the copper: height is 70% of track width. */
+function trackLabelFontSize(trackWidth: number): number {
+  return Math.max(0.02, trackWidth * 0.7);
+}
+
 function readableTextOn(hex: string): string {
   const c = parseColor(hex)?.color ?? 0xffffff;
   const r = ((c >> 16) & 255) / 255;
@@ -236,6 +241,16 @@ function buildTrackChains(segments: { start: number[]; end: number[] }[]): numbe
   return chains;
 }
 
+/** Flat polygon points for a smooth circle; avoids low-poly circle tessellation. */
+function circleFlat(cx: number, cy: number, r: number, segments = 48): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    out.push(cx + r * Math.cos(a), cy + r * Math.sin(a));
+  }
+  return out;
+}
+
 function padLocalPoints(w: number, h: number, radius: number): number[][] {
   const hw = w / 2;
   const hh = h / 2;
@@ -256,8 +271,8 @@ function padLocalPoints(w: number, h: number, radius: number): number[][] {
     [-hw + r, -hh + r, 180],
   ];
   for (const [cx, cy, startDeg] of corners) {
-    for (let i = 0; i <= 4; i++) {
-      const a = ((startDeg + (i * 90) / 4) * Math.PI) / 180;
+    for (let i = 0; i <= 8; i++) {
+      const a = ((startDeg + (i * 90) / 8) * Math.PI) / 180;
       pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
     }
   }
@@ -360,21 +375,25 @@ export class SceneViewport {
     y2: number,
     fill: string,
     stroke: { color: string; width: number },
-    screenPx = 7.5,
+    worldFontSize: number,
     placed?: { x1: number; y1: number; x2: number; y2: number }[],
+    minVisiblePx = 2.0,
   ): boolean {
     if (!name) return false;
+    const scale = this.camera.scale;
+    const capPx = worldFontSize * scale;
+    // Text is world-scaled and only shown when it has become visible at the
+    // current zoom (so names appear as you zoom into copper).
+    if (capPx < minVisiblePx) return false;
     const dx = x2 - x1;
     const dy = y2 - y1;
     const len = Math.hypot(dx, dy);
     if (len < 0.05) return false;
-    const scale = this.camera.scale;
     const segPx = len * scale;
-    // Monospace advance is ~0.83 × cap height in the chosen font.
-    const estWidthPx = name.length * screenPx * 0.85;
+    // Monospace advance is ~0.85 × cap height in the chosen font.
+    const estWidthPx = name.length * capPx * 0.85;
     // Only place the text when it physically fits along the track segment.
-    if (segPx < estWidthPx + 12) return false;
-    const fontSizeWorld = screenPx / scale;
+    if (segPx < estWidthPx + 4) return false;
     let angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
     // Keep text upright (read left-to-right / bottom-to-top).
     if (angleDeg > 90) angleDeg -= 180;
@@ -384,8 +403,8 @@ export class SceneViewport {
     const mx = (x1 + x2) / 2;
     const my = (y1 + y2) / 2;
     const screenMid = this.camera.worldToScreen(mx, my, this.width, this.height);
-    const halfW = (estWidthPx + 4) / 2;
-    const halfH = screenPx * 0.72;
+    const halfW = (estWidthPx + 3) / 2;
+    const halfH = capPx * 0.72;
     const ca = Math.abs(Math.cos(angleRad));
     const sa = Math.abs(Math.sin(angleRad));
     const bx = halfW * ca + halfH * sa;
@@ -398,13 +417,13 @@ export class SceneViewport {
     };
     if (placed) {
       for (const r of placed) {
-        if (!(rect.x2 < r.x1 - 4 || rect.x1 > r.x2 + 4 || rect.y2 < r.y1 - 4 || rect.y1 > r.y2 + 4)) {
+        if (!(rect.x2 < r.x1 - 2 || rect.x1 > r.x2 + 2 || rect.y2 < r.y1 - 2 || rect.y1 > r.y2 + 2)) {
           return false;
         }
       }
       placed.push(rect);
     }
-    const t = makeText(name, fontSizeWorld, fill, {
+    const t = makeText(name, worldFontSize, fill, {
       font: FONT_MONO,
       weight: '600',
       ax: 0.5,
@@ -456,7 +475,7 @@ export class SceneViewport {
         highlightNames.set(h.pcbId, h.name);
       }
     }
-    if (!highlightMap.size || this.camera.scale < 12) {
+    if (!highlightMap.size) {
       this.requestRender();
       return;
     }
@@ -478,6 +497,7 @@ export class SceneViewport {
       const colorHex = highlightMap.get(tr.net);
       const name = highlightNames.get(tr.net);
       if (!colorHex || !name) continue;
+      const fontSizeWorld = trackLabelFontSize(tr.width);
       this.addTrackLabelAlong(
         this.pcbOverlayLabels,
         name,
@@ -486,9 +506,10 @@ export class SceneViewport {
         tr.end[0],
         tr.end[1],
         readableTextOn(colorHex),
-        { color: colorHex, width: 3 },
-        8,
+        { color: colorHex, width: 1.5 },
+        fontSizeWorld,
         placed,
+        2.5,
       );
     }
     this.requestRender();
@@ -509,12 +530,6 @@ export class SceneViewport {
       return;
     }
     const theme = state.theme;
-    // Track names only appear once clearly zoomed in; they stay small in
-    // screen pixels so they remain subtler than component references.
-    if (this.camera.scale < 15) {
-      this.requestRender();
-      return;
-    }
     const highlightIds = new Set<number>();
     for (const h of state.highlighted) if (h.pcbId != null) highlightIds.add(h.pcbId);
     const p0 = this.camera.screenToWorld(0, 0, this.width, this.height);
@@ -565,11 +580,12 @@ export class SceneViewport {
           Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
       );
     const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
-    const stroke = { color: theme.canvasBg, width: 3 };
+    const stroke = { color: theme.canvasBg, width: 1.5 };
     let count = 0;
     for (const tr of candidates) {
       if (!tr.netName) continue;
       const fill = visibleCopper.get(tr.layer) || theme.note;
+      const fontSizeWorld = trackLabelFontSize(tr.width);
       if (
         this.addTrackLabelAlong(
           this.trackLabelsRoot,
@@ -580,8 +596,9 @@ export class SceneViewport {
           tr.end[1],
           fill,
           stroke,
-          7.2,
+          fontSizeWorld,
           placed,
+          2.5,
         )
       ) {
         count++;
@@ -1325,7 +1342,7 @@ export class SceneViewport {
         const baseW = wire.width > 0 ? wire.width : 0.2;
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
-        overlay.stroke({ width: baseW + 0.18, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: baseW + 0.06, color: bright, alpha: 1, cap: 'round', join: 'round' });
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
         overlay.stroke({ width: Math.max(0.12, baseW), color, alpha: 1, cap: 'round', join: 'round' });
@@ -1339,7 +1356,7 @@ export class SceneViewport {
         const bright = mixColor(colorHex, '#ffffff', 0.55);
         const r = j.diameter > 0 ? j.diameter / 2 : 0.48;
         overlay.circle(j.x, j.y, r).fill({ color, alpha: 1 });
-        overlay.circle(j.x, j.y, r + 0.09).stroke({ width: 0.1, color: bright, alpha: 1 });
+        overlay.circle(j.x, j.y, r + 0.03).stroke({ width: 0.035, color: bright, alpha: 1 });
       }
 
       // Labels
@@ -1365,7 +1382,7 @@ export class SceneViewport {
         const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
         const bg = new Graphics();
         bg.roundRect(x0, y0, w, h, 0.45).fill({ color: mixColor(theme.paper, colorHex, 0.24), alpha: 1 });
-        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.14, color, alpha: 1 });
+        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.045, color, alpha: 1 });
         c.addChild(bg);
         c.addChild(t);
         overlayTexts.addChild(c);
@@ -1380,10 +1397,10 @@ export class SceneViewport {
           const bright = mixColor(colorHex, '#ffffff', 0.55);
           if (!pin.hidden) {
             overlay.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
-            overlay.stroke({ width: 0.24, color, alpha: 1, cap: 'round' });
+            overlay.stroke({ width: 0.2, color, alpha: 1, cap: 'round' });
           }
           overlay.circle(pin.x, pin.y, 0.3).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 0.52).stroke({ width: 0.1, color: bright, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.44).stroke({ width: 0.035, color: bright, alpha: 1 });
         }
       }
       for (const sheet of scene.sheets) {
@@ -1393,7 +1410,7 @@ export class SceneViewport {
           const color = hexToNum(colorHex);
           const bright = mixColor(colorHex, '#ffffff', 0.55);
           overlay.circle(pin.x, pin.y, 0.46).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 0.78).stroke({ width: 0.12, color: bright, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.66).stroke({ width: 0.04, color: bright, alpha: 1 });
         }
       }
     }
@@ -1407,7 +1424,7 @@ export class SceneViewport {
         const pad = 0.8;
         overlay
           .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
-          .stroke({ width: 0.18, color, alpha: 1 });
+          .stroke({ width: 0.06, color, alpha: 1 });
       }
     }
   }
@@ -1663,8 +1680,8 @@ export class SceneViewport {
       if (!vlayers.includes(tech)) continue;
       const r = v.size / 2;
       const dr = Math.max(0.03, v.drill / 2);
-      viasG.circle(v.x, v.y, r).fill({ color: colorNum, alpha: 1 });
-      if (dr > 0.02) viasG.circle(v.x, v.y, dr).fill({ color: holeColor, alpha: 1 });
+      viasG.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color: colorNum, alpha: 1 });
+      if (dr > 0.02) viasG.poly(circleFlat(v.x, v.y, dr, 40), true).fill({ color: holeColor, alpha: 1 });
     }
 
     // Pads on this layer.
@@ -1673,9 +1690,10 @@ export class SceneViewport {
       const shape = pad.shape;
       if (shape === 'circle') {
         const r = Math.max(pad.w, pad.h) / 2;
-        padsG.circle(pad.x, pad.y, r).fill({ color: colorNum, alpha: 1 });
+        padsG.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color: colorNum, alpha: 1 });
         if (pad.drill) {
-          padsG.circle(pad.x, pad.y, Math.min(pad.drill.w, pad.drill.h) / 2).fill({ color: holeColor, alpha: 1 });
+          const dr = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
+          padsG.poly(circleFlat(pad.x, pad.y, dr, 40), true).fill({ color: holeColor, alpha: 1 });
         }
       } else {
         let local: number[][];
@@ -1696,7 +1714,7 @@ export class SceneViewport {
             const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
             padsG.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
           } else {
-            padsG.circle(pad.x, pad.y, r).fill({ color: holeColor, alpha: 1 });
+            padsG.poly(circleFlat(pad.x, pad.y, r, 40), true).fill({ color: holeColor, alpha: 1 });
           }
         }
       }
@@ -1837,7 +1855,7 @@ export class SceneViewport {
         const bright = mixColor(colorHex, '#ffffff', 0.5);
         const flat = z.points.flatMap((p) => [p[0], p[1]]);
         overlay.poly(flat, true).fill({ color, alpha: 0.12 });
-        overlay.poly(flat, true).stroke({ width: 0.08, color: bright, alpha: 1 });
+        overlay.poly(flat, true).stroke({ width: 0.03, color: bright, alpha: 1 });
       }
 
       // Tracks & arcs: all outer bright outlines first, then solid cores, so
@@ -1847,7 +1865,7 @@ export class SceneViewport {
         const bright = mixColor(colorHex, '#ffffff', 0.55);
         const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
-        overlay.stroke({ width: w + 0.18, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: w + 0.06, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const arc of visibleArcs) {
         const colorHex = hl(arc.net)!;
@@ -1855,7 +1873,7 @@ export class SceneViewport {
         const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
-        overlay.stroke({ width: w + 0.18, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: w + 0.06, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const tr of visibleTracks) {
         const colorHex = hl(tr.net)!;
@@ -1879,8 +1897,9 @@ export class SceneViewport {
         if (!colorHex) continue;
         const color = hexToNum(colorHex);
         const bright = mixColor(colorHex, '#ffffff', 0.55);
-        overlay.circle(v.x, v.y, v.size / 2).fill({ color, alpha: 1 });
-        overlay.circle(v.x, v.y, v.size / 2 + 0.05).stroke({ width: 0.08, color: bright, alpha: 1 });
+        const r = v.size / 2;
+        overlay.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color, alpha: 1 });
+        overlay.poly(circleFlat(v.x, v.y, r + 0.015, 48), true).stroke({ width: 0.03, color: bright, alpha: 1 });
       }
 
       // Pads: solid highlight shape with a bright outline; no translucent pad
@@ -1893,8 +1912,8 @@ export class SceneViewport {
         const bright = mixColor(colorHex, '#ffffff', 0.55);
         if (pad.shape === 'circle') {
           const r = Math.max(pad.w, pad.h) / 2;
-          overlay.circle(pad.x, pad.y, r).fill({ color, alpha: 1 });
-          overlay.circle(pad.x, pad.y, r + 0.04).stroke({ width: 0.08, color: bright, alpha: 1 });
+          overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 1 });
+          overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 48), true).stroke({ width: 0.03, color: bright, alpha: 1 });
         } else {
           const local =
             pad.shape === 'oval'
@@ -1902,7 +1921,7 @@ export class SceneViewport {
               : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
           const pts = transformPoints(local, pad.x, pad.y, pad.angle);
           overlay.poly(pts, true).fill({ color, alpha: 1 });
-          overlay.poly(pts, true).stroke({ width: 0.08, color: bright, alpha: 1 });
+          overlay.poly(pts, true).stroke({ width: 0.03, color: bright, alpha: 1 });
         }
       }
 
@@ -1938,7 +1957,7 @@ export class SceneViewport {
         const pad = 0.7;
         overlay
           .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.8)
-          .stroke({ width: 0.18, color, alpha: 1 });
+          .stroke({ width: 0.06, color, alpha: 1 });
       }
     }
   }
