@@ -12,6 +12,8 @@ KiCad files.
 
 A researched catalog of modern viewer features and sources lives in
 [`MODERN-FEATURES.md`](MODERN-FEATURES.md); the roadmap below incorporates it.
+Concrete build order, tasks and exit criteria are in
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md).
 
 ## Users and use cases
 

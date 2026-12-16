@@ -22,6 +22,7 @@ receiver in `uls-aihw/`.
 ## Documents
 
 - [`docs/PLAN.md`](docs/PLAN.md) — product requirements, features and phased roadmap
+- [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) — step-by-step build order with tasks, files and exit criteria
 - [`docs/MODERN-FEATURES.md`](docs/MODERN-FEATURES.md) — researched feature catalog: themes, layer transparency/presets, focus fade, search, 3D, review tools and sources
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — components, data model and rendering design
 - [`docs/REALTIME.md`](docs/REALTIME.md) — file watching, cache invalidation and live update protocol
