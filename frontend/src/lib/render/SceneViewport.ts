@@ -136,6 +136,87 @@ function hexToNum(hex: string, fallback = 0xffffff): number {
   return parsed ? parsed.color : fallback;
 }
 
+function mixColor(a: string, b: string, t: number): number {
+  const ca = parseColor(a)?.color ?? 0xffffff;
+  const cb = parseColor(b)?.color ?? 0xffffff;
+  const ar = (ca >> 16) & 255;
+  const ag = (ca >> 8) & 255;
+  const ab = ca & 255;
+  const br = (cb >> 16) & 255;
+  const bg = (cb >> 8) & 255;
+  const bb = cb & 255;
+  const r = Math.round(ar + (br - ar) * t);
+  const g = Math.round(ag + (bg - ag) * t);
+  const bl = Math.round(ab + (bb - ab) * t);
+  return (clamp(r, 0, 255) << 16) | (clamp(g, 0, 255) << 8) | clamp(bl, 0, 255);
+}
+
+function readableTextOn(hex: string): string {
+  const c = parseColor(hex)?.color ?? 0xffffff;
+  const r = ((c >> 16) & 255) / 255;
+  const g = ((c >> 8) & 255) / 255;
+  const b = (c & 255) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.55 ? '#0b1119' : '#ffffff';
+}
+
+function buildTrackChains(segments: { start: number[]; end: number[] }[]): number[][][] {
+  const keyOf = (x: number, y: number) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
+  const map = new Map<string, number[]>();
+  const addToMap = (key: string, idx: number) => {
+    const arr = map.get(key);
+    if (arr) arr.push(idx);
+    else map.set(key, [idx]);
+  };
+  segments.forEach((seg, i) => {
+    addToMap(keyOf(seg.start[0], seg.start[1]), i);
+    addToMap(keyOf(seg.end[0], seg.end[1]), i);
+  });
+  const used = new Array(segments.length).fill(false);
+  const chains: number[][][] = [];
+  for (let i = 0; i < segments.length; i++) {
+    if (used[i]) continue;
+    used[i] = true;
+    const first = segments[i];
+    const pts: number[][] = [
+      [first.start[0], first.start[1]],
+      [first.end[0], first.end[1]],
+    ];
+    // Extend forward while the next joint has exactly one continuation.
+    let guard = segments.length + 2;
+    while (guard-- > 0) {
+      const end = pts[pts.length - 1];
+      const k = keyOf(end[0], end[1]);
+      const cand = (map.get(k) || []).filter((j) => !used[j]);
+      if (cand.length !== 1) break;
+      const j = cand[0];
+      used[j] = true;
+      const seg = segments[j];
+      const next = keyOf(seg.start[0], seg.start[1]) === k ? seg.end : seg.start;
+      if (keyOf(next[0], next[1]) === keyOf(pts[0][0], pts[0][1]) && pts.length > 1) {
+        pts.push([next[0], next[1]]);
+        break;
+      }
+      pts.push([next[0], next[1]]);
+    }
+    // Extend backward from the start.
+    guard = segments.length + 2;
+    while (guard-- > 0) {
+      const start = pts[0];
+      const k = keyOf(start[0], start[1]);
+      const cand = (map.get(k) || []).filter((j) => !used[j]);
+      if (cand.length !== 1) break;
+      const j = cand[0];
+      used[j] = true;
+      const seg = segments[j];
+      const prev = keyOf(seg.start[0], seg.start[1]) === k ? seg.end : seg.start;
+      pts.unshift([prev[0], prev[1]]);
+    }
+    chains.push(pts);
+  }
+  return chains;
+}
+
 function padLocalPoints(w: number, h: number, radius: number): number[][] {
   const hw = w / 2;
   const hh = h / 2;
@@ -181,9 +262,12 @@ export class SceneViewport {
   private container: HTMLElement;
   private callbacks: ViewportCallbacks;
   private app: Application | null = null;
-  private world = new Container();
+  private worldBase = new Container();
+  private worldOverlay = new Container();
   private baseRoot = new Container();
   private overlayRoot = new Container();
+  private dimVeil = new Graphics();
+  private dimActive = false;
   private camera = new Camera();
   private width = 1;
   private height = 1;
@@ -276,9 +360,12 @@ export class SceneViewport {
     app.canvas.style.display = 'block';
     app.canvas.style.width = '100%';
     app.canvas.style.height = '100%';
-    app.stage.addChild(this.world);
-    this.world.addChild(this.baseRoot);
-    this.world.addChild(this.overlayRoot);
+    this.worldBase.addChild(this.baseRoot);
+    this.worldOverlay.addChild(this.overlayRoot);
+    this.dimVeil.visible = false;
+    app.stage.addChild(this.worldBase);
+    app.stage.addChild(this.dimVeil);
+    app.stage.addChild(this.worldOverlay);
     this.container.appendChild(app.canvas);
     this.width = Math.max(1, this.container.clientWidth);
     this.height = Math.max(1, this.container.clientHeight);
@@ -458,19 +545,41 @@ export class SceneViewport {
       this.pendingFit = false;
     }
     this.applyCamera();
+    this.setDim(this.dimActive);
     this.requestRender();
   }
 
   private applyCamera(): void {
-    if (!this.world) return;
-    this.world.scale.set(this.camera.flipX ? -this.camera.scale : this.camera.scale, this.camera.scale);
+    const sx = this.camera.flipX ? -this.camera.scale : this.camera.scale;
     const tx = this.camera.flipX
       ? this.width / 2 + this.camera.centerX * this.camera.scale
       : this.width / 2 - this.camera.centerX * this.camera.scale;
     const ty = this.height / 2 - this.camera.centerY * this.camera.scale;
-    this.world.position.set(tx, ty);
+    for (const world of [this.worldBase, this.worldOverlay]) {
+      world.scale.set(sx, this.camera.scale);
+      world.position.set(tx, ty);
+    }
     this.callbacks.onCamera(this.camera.scale, this.camera.zoomPercent());
     this.requestRender();
+  }
+
+  /**
+   * Dimming is a single screen-space veil above the opaque base scene and
+   * below the highlight overlay. This avoids per-primitive alpha blending,
+   * which otherwise makes overlapping round caps and pads look darker at
+   * track corners and junctions.
+   */
+  private setDim(active: boolean): void {
+    this.dimActive = active;
+    this.dimVeil.clear();
+    if (!active || !this.lastState) {
+      this.dimVeil.visible = false;
+      return;
+    }
+    const theme = this.lastState.theme;
+    const veilAlpha = clamp(1 - theme.dimAlpha, 0.05, 0.96);
+    this.dimVeil.rect(0, 0, this.width, this.height).fill({ color: hexToNum(theme.canvasBg), alpha: veilAlpha });
+    this.dimVeil.visible = true;
   }
 
   fitScene(): void {
@@ -488,6 +597,8 @@ export class SceneViewport {
       this.sceneKey = '';
       this.clearRoot(this.baseRoot);
       this.clearRoot(this.overlayRoot);
+      this.setDim(false);
+      this.requestRender();
       return;
     }
     const newKey =
@@ -547,10 +658,13 @@ export class SceneViewport {
     if (this.initialized && this.scene) {
       if (themeChanged) {
         this.buildScene();
+        this.setDim(this.dimActive);
       } else {
         this.applyStateToScene(state);
       }
       this.requestRender();
+    } else if (themeChanged) {
+      this.container.style.background = state.theme.canvasBg;
     }
   }
 
@@ -858,14 +972,16 @@ export class SceneViewport {
       if (isGlobal || isHier) {
         const x0 = ax === 1 ? -w : ax === 0 ? 0 : -w / 2;
         const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
+        // Subtle opaque tint (not a saturated fill): keeps the label text high
+        // contrast on both dark and light schematic paper.
         bg.roundRect(x0, y0, w, h, 0.45).fill({
-          color: hexToNum(isGlobal ? theme.globalBg : theme.hierarchicalBg),
+          color: mixColor(theme.paper, color, isGlobal ? 0.1 : 0.08),
           alpha: 1,
         });
         bg.roundRect(x0, y0, w, h, 0.45).stroke({
-          width: 0.14,
+          width: 0.16,
           color: hexToNum(color),
-          alpha: 0.55,
+          alpha: 0.9,
         });
         labelContainer.addChild(bg);
       }
@@ -916,24 +1032,26 @@ export class SceneViewport {
       if (h.schId != null) highlightMap.set(h.schId, h.hex);
     }
     const hasHighlight = highlightMap.size > 0;
-    this.baseRoot.alpha = hasHighlight ? theme.dimAlpha : 1.0;
+    this.setDim(hasHighlight);
 
     if (hasHighlight) {
       const hl = (netId: number | null | undefined): string | null =>
         netId != null ? highlightMap.get(netId) ?? null : null;
 
-      // Wires
+      // Wires: opaque two-tone stroke (bright outline + solid core). Overlaps
+      // at corners stay clean because nothing is alpha-blended per segment.
       for (const wire of scene.wires) {
         const colorHex = hl(wire.net);
         if (!colorHex || wire.points.length < 2) continue;
         const color = hexToNum(colorHex);
+        const bright = mixColor(colorHex, '#ffffff', 0.55);
         const baseW = wire.width > 0 ? wire.width : 0.2;
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
-        overlay.stroke({ width: baseW + 0.65, color, alpha: 0.25, cap: 'round', join: 'round' });
+        overlay.stroke({ width: baseW + 0.55, color: bright, alpha: 1, cap: 'round', join: 'round' });
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
-        overlay.stroke({ width: Math.max(0.25, baseW + 0.06), color, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: Math.max(0.16, baseW + 0.03), color, alpha: 1, cap: 'round', join: 'round' });
       }
 
       // Junctions
@@ -941,9 +1059,10 @@ export class SceneViewport {
         const colorHex = hl(j.net);
         if (!colorHex) continue;
         const color = hexToNum(colorHex);
+        const bright = mixColor(colorHex, '#ffffff', 0.55);
         const r = j.diameter > 0 ? j.diameter / 2 : 0.48;
         overlay.circle(j.x, j.y, r + 0.16).fill({ color, alpha: 1 });
-        overlay.circle(j.x, j.y, r + 0.55).stroke({ width: 0.16, color, alpha: 0.45 });
+        overlay.circle(j.x, j.y, r + 0.5).stroke({ width: 0.16, color: bright, alpha: 1 });
       }
 
       // Labels
@@ -957,7 +1076,7 @@ export class SceneViewport {
         const c = new Container();
         c.position.set(label.x, label.y);
         c.rotation = rot;
-        const t = makeText(label.text, label.fontSize || 1.27, colorHex, {
+        const t = makeText(label.text, label.fontSize || 1.27, theme.text, {
           font: FONT_MONO,
           weight: '700',
           ax,
@@ -968,8 +1087,8 @@ export class SceneViewport {
         const x0 = ax === 1 ? -w : ax === 0 ? 0 : -w / 2;
         const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
         const bg = new Graphics();
-        bg.roundRect(x0, y0, w, h, 0.45).fill({ color, alpha: 0.2 });
-        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.22, color, alpha: 0.95 });
+        bg.roundRect(x0, y0, w, h, 0.45).fill({ color: mixColor(theme.paper, colorHex, 0.24), alpha: 1 });
+        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.24, color, alpha: 1 });
         c.addChild(bg);
         c.addChild(t);
         overlayTexts.addChild(c);
@@ -981,12 +1100,13 @@ export class SceneViewport {
           const colorHex = hl(pin.net);
           if (!colorHex) continue;
           const color = hexToNum(colorHex);
+          const bright = mixColor(colorHex, '#ffffff', 0.55);
           if (!pin.hidden) {
             overlay.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
             overlay.stroke({ width: 0.34, color, alpha: 1, cap: 'round' });
           }
-          overlay.circle(pin.x, pin.y, 0.36).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 0.8).stroke({ width: 0.18, color, alpha: 0.5 });
+          overlay.circle(pin.x, pin.y, 0.4).fill({ color, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.8).stroke({ width: 0.16, color: bright, alpha: 1 });
         }
       }
       for (const sheet of scene.sheets) {
@@ -994,8 +1114,9 @@ export class SceneViewport {
           const colorHex = hl(pin.net);
           if (!colorHex) continue;
           const color = hexToNum(colorHex);
+          const bright = mixColor(colorHex, '#ffffff', 0.55);
           overlay.circle(pin.x, pin.y, 0.55).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 1.05).stroke({ width: 0.22, color, alpha: 0.6 });
+          overlay.circle(pin.x, pin.y, 1.05).stroke({ width: 0.2, color: bright, alpha: 1 });
         }
       }
     }
@@ -1009,10 +1130,7 @@ export class SceneViewport {
         const pad = 0.8;
         overlay
           .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
-          .fill({ color, alpha: 0.07 });
-        overlay
-          .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
-          .stroke({ width: 0.34, color, alpha: 0.95 });
+          .stroke({ width: 0.3, color, alpha: 1 });
       }
     }
   }
@@ -1239,8 +1357,14 @@ export class SceneViewport {
       g.items.push(tr);
     }
     for (const g of groups.values()) {
-      for (const tr of g.items) {
-        tracksG.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
+      // Chain connected same-width segments into continuous polylines so
+      // corners use a single round join instead of overlapping round caps.
+      // This keeps translucent layers clean at bends and branches.
+      const chains = buildTrackChains(g.items);
+      for (const chain of chains) {
+        if (!chain.length) continue;
+        tracksG.moveTo(chain[0][0], chain[0][1]);
+        for (let i = 1; i < chain.length; i++) tracksG.lineTo(chain[i][0], chain[i][1]);
       }
       tracksG.stroke({ width: g.width, color: colorNum, alpha: 1, cap: 'round', join: 'round' });
     }
@@ -1393,12 +1517,18 @@ export class SceneViewport {
     this.clearRoot(this.overlayRoot);
     const overlay = new Graphics();
     this.overlayRoot.addChild(overlay);
+    const overlayTexts = new Container();
+    this.overlayRoot.addChild(overlayTexts);
     const highlightMap = new Map<number, string>();
+    const highlightNames = new Map<number, string>();
     for (const h of state.highlighted) {
-      if (h.pcbId != null) highlightMap.set(h.pcbId, h.hex);
+      if (h.pcbId != null) {
+        highlightMap.set(h.pcbId, h.hex);
+        highlightNames.set(h.pcbId, h.name);
+      }
     }
     const hasHighlight = highlightMap.size > 0;
-    this.baseRoot.alpha = hasHighlight ? theme.dimAlpha : 1.0;
+    this.setDim(hasHighlight);
 
     if (hasHighlight) {
       const hl = (netId: number | null | undefined): string | null =>
@@ -1408,64 +1538,141 @@ export class SceneViewport {
         const st = state.pcbAppearance?.layerStates[l.technicalName];
         if (st ? st.visible : l.visible) visibleLayers.add(l.technicalName);
       }
-      // Zones
+      const visibleTracks = scene.tracks.filter((tr) => {
+        const c = hl(tr.net);
+        return c != null && visibleLayers.has(tr.layer);
+      });
+      const visibleArcs = scene.arcs.filter((arc) => {
+        const c = hl(arc.net);
+        return c != null && visibleLayers.has(arc.layer) && arc.points.length >= 2;
+      });
+
+      // Zones: low fill emphasis plus a solid bright outline.
       for (const z of scene.zones) {
         const colorHex = hl(z.net);
         if (!colorHex || !visibleLayers.has(z.layer) || z.points.length < 3) continue;
         const color = hexToNum(colorHex);
+        const bright = mixColor(colorHex, '#ffffff', 0.5);
         const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        overlay.poly(flat, true).fill({ color, alpha: 0.2 });
-        overlay.poly(flat, true).stroke({ width: 0.16, color, alpha: 0.8 });
+        overlay.poly(flat, true).fill({ color, alpha: 0.16 });
+        overlay.poly(flat, true).stroke({ width: 0.16, color: bright, alpha: 1 });
       }
-      // Tracks
-      for (const tr of scene.tracks) {
-        const colorHex = hl(tr.net);
-        if (!colorHex || !visibleLayers.has(tr.layer)) continue;
-        const color = hexToNum(colorHex);
+
+      // Tracks & arcs: all outer bright outlines first, then solid cores, so
+      // overlapping segments never punch holes in one another's outline.
+      for (const tr of visibleTracks) {
+        const colorHex = hl(tr.net)!;
+        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
-        overlay.stroke({ width: Math.max(0.25, tr.width) + 0.65, color, alpha: 0.25, cap: 'round' });
-        overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
-        overlay.stroke({ width: Math.max(0.25, tr.width + 0.1), color, alpha: 1, cap: 'round' });
+        overlay.stroke({ width: w + 0.55, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
-      for (const arc of scene.arcs) {
-        const colorHex = hl(arc.net);
-        if (!colorHex || !visibleLayers.has(arc.layer) || arc.points.length < 2) continue;
-        const color = hexToNum(colorHex);
+      for (const arc of visibleArcs) {
+        const colorHex = hl(arc.net)!;
+        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
-        overlay.stroke({ width: Math.max(0.25, arc.width) + 0.6, color, alpha: 0.25, cap: 'round' });
+        overlay.stroke({ width: w + 0.55, color: bright, alpha: 1, cap: 'round', join: 'round' });
+      }
+      for (const tr of visibleTracks) {
+        const colorHex = hl(tr.net)!;
+        const color = hexToNum(colorHex);
+        const w = Math.max(0.12, tr.width);
+        overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
+        overlay.stroke({ width: Math.max(0.14, w + 0.02), color, alpha: 1, cap: 'round' });
+      }
+      for (const arc of visibleArcs) {
+        const colorHex = hl(arc.net)!;
+        const color = hexToNum(colorHex);
+        const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
-        overlay.stroke({ width: Math.max(0.25, arc.width + 0.1), color, alpha: 1, cap: 'round' });
+        overlay.stroke({ width: Math.max(0.14, w + 0.02), color, alpha: 1, cap: 'round' });
       }
-      // Vias
+
+      // Vias: solid disc with a bright rim.
       for (const v of scene.vias) {
         const colorHex = hl(v.net);
         if (!colorHex) continue;
         const color = hexToNum(colorHex);
-        overlay.circle(v.x, v.y, v.size / 2 + 0.12).fill({ color, alpha: 0.95 });
-        overlay.circle(v.x, v.y, v.size / 2 + 0.5).stroke({ width: 0.18, color, alpha: 0.5 });
+        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        overlay.circle(v.x, v.y, v.size / 2 + 0.12).fill({ color, alpha: 1 });
+        overlay.circle(v.x, v.y, v.size / 2 + 0.42).stroke({ width: 0.16, color: bright, alpha: 1 });
       }
-      // Pads
+
+      // Pads: solid highlight shape with a bright outline; no translucent pad
+      // fill so the pad/track overlap stays uniform.
       for (const pad of scene.pads) {
         const colorHex = hl(pad.net);
         if (!colorHex) continue;
-        // Only if at least one of the pad's layers is visible.
         if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
         const color = hexToNum(colorHex);
+        const bright = mixColor(colorHex, '#ffffff', 0.55);
         if (pad.shape === 'circle') {
           const r = Math.max(pad.w, pad.h) / 2;
-          overlay.circle(pad.x, pad.y, r + 0.05).fill({ color, alpha: 0.55 });
-          overlay.circle(pad.x, pad.y, r + 0.18).stroke({ width: 0.18, color, alpha: 0.95 });
+          overlay.circle(pad.x, pad.y, r + 0.05).fill({ color, alpha: 1 });
+          overlay.circle(pad.x, pad.y, r + 0.18).stroke({ width: 0.18, color: bright, alpha: 1 });
         } else {
           const local =
             pad.shape === 'oval'
               ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
               : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
           const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-          overlay.poly(pts, true).fill({ color, alpha: 0.5 });
-          overlay.poly(pts, true).stroke({ width: 0.18, color, alpha: 0.95 });
+          overlay.poly(pts, true).fill({ color, alpha: 1 });
+          overlay.poly(pts, true).stroke({ width: 0.18, color: bright, alpha: 1 });
         }
+      }
+
+      // Net name labels on highlighted copper: longest highlighted track
+      // midpoint (or largest pad) gets a compact pill with the net name.
+      for (const [netId, colorHex] of highlightMap) {
+        let ax: number | null = null;
+        let ay: number | null = null;
+        let bestLen = 0;
+        for (const tr of scene.tracks) {
+          if (tr.net !== netId || !visibleLayers.has(tr.layer)) continue;
+          const len = Math.hypot(tr.end[0] - tr.start[0], tr.end[1] - tr.start[1]);
+          if (len > bestLen) {
+            bestLen = len;
+            ax = (tr.start[0] + tr.end[0]) / 2;
+            ay = (tr.start[1] + tr.end[1]) / 2;
+          }
+        }
+        if (ax == null) {
+          let bestArea = 0;
+          for (const pad of scene.pads) {
+            if (pad.net !== netId) continue;
+            const area = pad.w * pad.h;
+            if (area > bestArea) {
+              bestArea = area;
+              ax = pad.x;
+              ay = pad.y;
+            }
+          }
+        }
+        if (ax == null || ay == null) continue;
+        const name = highlightNames.get(netId) || '';
+        if (!name) continue;
+        const pillH = 1.9;
+        const fontSize = 1.1;
+        const textLocal = makeText(name, fontSize, readableTextOn(colorHex), {
+          font: FONT_MONO,
+          weight: '700',
+          ax: 0.5,
+          ay: 0.5,
+        });
+        const pillW = Math.max(3.2, textLocal.width + 1.5);
+        const pillBg = new Graphics();
+        pillBg.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 0.55).fill({ color: hexToNum(colorHex), alpha: 1 });
+        pillBg
+          .roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 0.55)
+          .stroke({ width: 0.16, color: mixColor(colorHex, '#ffffff', 0.55), alpha: 1 });
+        const c = new Container();
+        c.position.set(ax, ay);
+        textLocal.position.set(0, 0);
+        c.addChild(pillBg, textLocal);
+        overlayTexts.addChild(c);
       }
     }
 
@@ -1498,10 +1705,7 @@ export class SceneViewport {
         const pad = 0.7;
         overlay
           .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.8)
-          .fill({ color, alpha: 0.06 });
-        overlay
-          .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.8)
-          .stroke({ width: 0.3, color, alpha: 0.95 });
+          .stroke({ width: 0.28, color, alpha: 1 });
       }
     }
   }
