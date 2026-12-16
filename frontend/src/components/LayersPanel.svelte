@@ -272,7 +272,7 @@
 
       <div class="sub-group-title">Visibility filters</div>
       <div class="filter-grid">
-        {#each [['references', 'References'], ['values', 'Values'], ['footprintText', 'Footprint text'], ['hiddenText', 'Hidden text']] as [key, label] (key)}
+        {#each [['references', 'References'], ['values', 'Values'], ['footprintText', 'Footprint text'], ['hiddenText', 'Hidden text'], ['trackNetNames', 'Track net names']] as [key, label] (key)}
           <label class="check-row">
             <input
               type="checkbox"

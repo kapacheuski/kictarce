@@ -363,6 +363,7 @@ export interface PcbAppearanceDefaults {
     footprintText: boolean;
     hiddenText: boolean;
     padNumbers: boolean;
+    trackNetNames?: boolean;
   };
   zoneMode: 'filled' | 'outline' | 'hidden';
   showRatsnest: boolean;
@@ -480,6 +481,7 @@ export interface PcbAppearance {
     footprintText: boolean;
     hiddenText: boolean;
     padNumbers: boolean;
+    trackNetNames?: boolean;
   };
   presetName: string;
   zoneMode: 'filled' | 'outline' | 'hidden';

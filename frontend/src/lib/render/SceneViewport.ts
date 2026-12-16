@@ -108,7 +108,14 @@ function makeText(
   text: string,
   sizeMm: number,
   color: string,
-  opts: { font?: string; weight?: string; ax?: number; ay?: number; rotation?: number } = {},
+  opts: {
+    font?: string;
+    weight?: string;
+    ax?: number;
+    ay?: number;
+    rotation?: number;
+    stroke?: { color: string; width?: number };
+  } = {},
 ): Text {
   const style = new TextStyle({
     fontFamily: opts.font || FONT_SANS,
@@ -116,6 +123,14 @@ function makeText(
     fill: color,
     fontWeight: (opts.weight || '500') as any,
     align: 'left',
+    ...(opts.stroke
+      ? {
+          stroke: {
+            color: opts.stroke.color,
+            width: opts.stroke.width ?? 3,
+          },
+        }
+      : {}),
   });
   const t = new Text({ text, style });
   t.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
@@ -149,6 +164,10 @@ function mixColor(a: string, b: string, t: number): number {
   const g = Math.round(ag + (bg - ag) * t);
   const bl = Math.round(ab + (bb - ab) * t);
   return (clamp(r, 0, 255) << 16) | (clamp(g, 0, 255) << 8) | clamp(bl, 0, 255);
+}
+
+function mixHexString(a: string, b: string, t: number): string {
+  return '#' + mixColor(a, b, t).toString(16).padStart(6, '0');
 }
 
 function readableTextOn(hex: string): string {
@@ -327,6 +346,250 @@ export class SceneViewport {
   private copperLayersTopDown: string[] = [];
   private builtLayerOrderSig = '';
   private textFilterSig = '';
+  private trackLabelsRoot: Container | null = null;
+  private trackLabelsTimer: number | null = null;
+  private pcbOverlayLabels: Container | null = null;
+  private overlayLabelsTimer: number | null = null;
+
+  private addTrackLabelAlong(
+    container: Container,
+    name: string,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    fill: string,
+    stroke: { color: string; width: number },
+    screenPx = 7.5,
+    placed?: { x1: number; y1: number; x2: number; y2: number }[],
+  ): boolean {
+    if (!name) return false;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.05) return false;
+    const scale = this.camera.scale;
+    const segPx = len * scale;
+    // Monospace advance is ~0.83 × cap height in the chosen font.
+    const estWidthPx = name.length * screenPx * 0.85;
+    // Only place the text when it physically fits along the track segment.
+    if (segPx < estWidthPx + 12) return false;
+    const fontSizeWorld = screenPx / scale;
+    let angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    // Keep text upright (read left-to-right / bottom-to-top).
+    if (angleDeg > 90) angleDeg -= 180;
+    if (angleDeg <= -90) angleDeg += 180;
+    const angleRad = (angleDeg * Math.PI) / 180;
+    // Collision-avoid labels in screen space so dense parallel tracks stay readable.
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    const screenMid = this.camera.worldToScreen(mx, my, this.width, this.height);
+    const halfW = (estWidthPx + 4) / 2;
+    const halfH = screenPx * 0.72;
+    const ca = Math.abs(Math.cos(angleRad));
+    const sa = Math.abs(Math.sin(angleRad));
+    const bx = halfW * ca + halfH * sa;
+    const by = halfW * sa + halfH * ca;
+    const rect = {
+      x1: screenMid.x - bx,
+      y1: screenMid.y - by,
+      x2: screenMid.x + bx,
+      y2: screenMid.y + by,
+    };
+    if (placed) {
+      for (const r of placed) {
+        if (!(rect.x2 < r.x1 - 4 || rect.x1 > r.x2 + 4 || rect.y2 < r.y1 - 4 || rect.y1 > r.y2 + 4)) {
+          return false;
+        }
+      }
+      placed.push(rect);
+    }
+    const t = makeText(name, fontSizeWorld, fill, {
+      font: FONT_MONO,
+      weight: '600',
+      ax: 0.5,
+      ay: 0.5,
+      rotation: angleRad,
+      stroke,
+    });
+    t.position.set(mx, my);
+    container.addChild(t);
+    return true;
+  }
+
+  private scheduleTrackLabels(delay = 90): void {
+    if (this.kind !== 'pcb') return;
+    if (this.trackLabelsTimer != null) {
+      window.clearTimeout(this.trackLabelsTimer);
+    }
+    this.trackLabelsTimer = window.setTimeout(() => {
+      this.trackLabelsTimer = null;
+      this.refreshTrackLabels();
+    }, delay);
+  }
+
+  private scheduleOverlayLabels(delay = 60): void {
+    if (this.kind !== 'pcb') return;
+    if (this.overlayLabelsTimer != null) {
+      window.clearTimeout(this.overlayLabelsTimer);
+    }
+    this.overlayLabelsTimer = window.setTimeout(() => {
+      this.overlayLabelsTimer = null;
+      this.refreshPcbOverlayLabels();
+    }, delay);
+  }
+
+  private refreshPcbOverlayLabels(): void {
+    if (!this.pcbOverlayLabels) return;
+    this.clearRoot(this.pcbOverlayLabels);
+    if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) {
+      this.requestRender();
+      return;
+    }
+    const scene = this.scene;
+    const state = this.lastState;
+    const highlightMap = new Map<number, string>();
+    const highlightNames = new Map<number, string>();
+    for (const h of state.highlighted) {
+      if (h.pcbId != null) {
+        highlightMap.set(h.pcbId, h.hex);
+        highlightNames.set(h.pcbId, h.name);
+      }
+    }
+    if (!highlightMap.size || this.camera.scale < 12) {
+      this.requestRender();
+      return;
+    }
+    const visibleLayers = new Set<string>();
+    for (const l of scene.layers) {
+      const st = state.pcbAppearance?.layerStates[l.technicalName];
+      if (st ? st.visible : l.visible) visibleLayers.add(l.technicalName);
+    }
+    const labelTracks = scene.tracks
+      .filter((tr) => tr.net != null && highlightMap.has(tr.net) && visibleLayers.has(tr.layer))
+      .sort(
+        (a, b) =>
+          Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) -
+          Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
+      );
+    const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    for (const tr of labelTracks) {
+      if (tr.net == null) continue;
+      const colorHex = highlightMap.get(tr.net);
+      const name = highlightNames.get(tr.net);
+      if (!colorHex || !name) continue;
+      this.addTrackLabelAlong(
+        this.pcbOverlayLabels,
+        name,
+        tr.start[0],
+        tr.start[1],
+        tr.end[0],
+        tr.end[1],
+        readableTextOn(colorHex),
+        { color: colorHex, width: 3 },
+        8,
+        placed,
+      );
+    }
+    this.requestRender();
+  }
+
+  private refreshTrackLabels(): void {
+    if (!this.trackLabelsRoot) return;
+    this.clearRoot(this.trackLabelsRoot);
+    if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) {
+      this.requestRender();
+      return;
+    }
+    const scene = this.scene;
+    const state = this.lastState;
+    const appearance = state.pcbAppearance;
+    if (!appearance || appearance.filters.trackNetNames === false) {
+      this.requestRender();
+      return;
+    }
+    const theme = state.theme;
+    // Track names only appear once clearly zoomed in; they stay small in
+    // screen pixels so they remain subtler than component references.
+    if (this.camera.scale < 15) {
+      this.requestRender();
+      return;
+    }
+    const highlightIds = new Set<number>();
+    for (const h of state.highlighted) if (h.pcbId != null) highlightIds.add(h.pcbId);
+    const p0 = this.camera.screenToWorld(0, 0, this.width, this.height);
+    const p1 = this.camera.screenToWorld(this.width, 0, this.width, this.height);
+    const p2 = this.camera.screenToWorld(0, this.height, this.width, this.height);
+    const p3 = this.camera.screenToWorld(this.width, this.height, this.width, this.height);
+    const minx = Math.min(p0.x, p1.x, p2.x, p3.x) - 1;
+    const maxx = Math.max(p0.x, p1.x, p2.x, p3.x) + 1;
+    const miny = Math.min(p0.y, p1.y, p2.y, p3.y) - 1;
+    const maxy = Math.max(p0.y, p1.y, p2.y, p3.y) + 1;
+    const textTint = theme.mode === 'dark' ? '#ffffff' : '#000000';
+    // Label only the topmost visible copper layer for the current board side.
+    // Labeling every visible inner layer at once turns dense boards into a
+    // pile of overlapping text; switch sides or isolate a layer to see others.
+    const visibleCopperLayers = scene.layers
+      .filter((layer) => {
+        const ls = appearance.layerStates[layer.technicalName] ?? { visible: layer.visible, color: layer.color, opacity: layer.opacity };
+        return ls.visible && layer.group === 'copper' && layer.technicalName.endsWith('.Cu');
+      })
+      .sort(
+        (a, b) =>
+          this.layerOrderFor(b.technicalName, appearance.activeSide) -
+          this.layerOrderFor(a.technicalName, appearance.activeSide),
+      );
+    const visibleCopper = new Map<string, string>();
+    const topLayer = visibleCopperLayers[0];
+    if (topLayer) {
+      const ls =
+        appearance.layerStates[topLayer.technicalName] ?? {
+          visible: topLayer.visible,
+          color: topLayer.color,
+          opacity: topLayer.opacity,
+        };
+      const tinted = mixHexString(ls.color || topLayer.color, textTint, theme.mode === 'dark' ? 0.42 : 0.1);
+      visibleCopper.set(topLayer.technicalName, tinted);
+    }
+    const candidates = scene.tracks
+      .filter((tr) => {
+        if (tr.net == null || !tr.netName || highlightIds.has(tr.net)) return false;
+        if (!visibleCopper.has(tr.layer)) return false;
+        const mx = (tr.start[0] + tr.end[0]) / 2;
+        const my = (tr.start[1] + tr.end[1]) / 2;
+        return mx >= minx && mx <= maxx && my >= miny && my <= maxy;
+      })
+      .sort(
+        (a, b) =>
+          Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) -
+          Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
+      );
+    const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    const stroke = { color: theme.canvasBg, width: 3 };
+    let count = 0;
+    for (const tr of candidates) {
+      if (!tr.netName) continue;
+      const fill = visibleCopper.get(tr.layer) || theme.note;
+      if (
+        this.addTrackLabelAlong(
+          this.trackLabelsRoot,
+          tr.netName,
+          tr.start[0],
+          tr.start[1],
+          tr.end[0],
+          tr.end[1],
+          fill,
+          stroke,
+          7.2,
+          placed,
+        )
+      ) {
+        count++;
+        if (count >= 400) break;
+      }
+    }
+    this.requestRender();
+  }
 
   constructor(container: HTMLElement, kind: PaneKind, callbacks: ViewportCallbacks) {
     this.container = container;
@@ -401,6 +664,14 @@ export class SceneViewport {
     if (this.rafId != null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.trackLabelsTimer != null) {
+      window.clearTimeout(this.trackLabelsTimer);
+      this.trackLabelsTimer = null;
+    }
+    if (this.overlayLabelsTimer != null) {
+      window.clearTimeout(this.overlayLabelsTimer);
+      this.overlayLabelsTimer = null;
     }
     if (this.app) {
       try {
@@ -561,6 +832,10 @@ export class SceneViewport {
     }
     this.callbacks.onCamera(this.camera.scale, this.camera.zoomPercent());
     this.requestRender();
+    if (this.kind === 'pcb' && this.initialized && this.scene) {
+      this.scheduleTrackLabels();
+      if (this.lastState?.highlighted?.length) this.scheduleOverlayLabels();
+    }
   }
 
   /**
@@ -690,6 +965,8 @@ export class SceneViewport {
     this.copperLayersTopDown = [];
     this.builtLayerOrderSig = '';
     this.textFilterSig = '';
+    this.trackLabelsRoot = null;
+    this.pcbOverlayLabels = null;
     if (!this.scene) return;
     if (this.scene.kind === 'schematic') {
       this.buildSchematicBase(this.scene);
@@ -1048,10 +1325,10 @@ export class SceneViewport {
         const baseW = wire.width > 0 ? wire.width : 0.2;
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
-        overlay.stroke({ width: baseW + 0.55, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: baseW + 0.18, color: bright, alpha: 1, cap: 'round', join: 'round' });
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
-        overlay.stroke({ width: Math.max(0.16, baseW + 0.03), color, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: Math.max(0.12, baseW), color, alpha: 1, cap: 'round', join: 'round' });
       }
 
       // Junctions
@@ -1061,8 +1338,8 @@ export class SceneViewport {
         const color = hexToNum(colorHex);
         const bright = mixColor(colorHex, '#ffffff', 0.55);
         const r = j.diameter > 0 ? j.diameter / 2 : 0.48;
-        overlay.circle(j.x, j.y, r + 0.16).fill({ color, alpha: 1 });
-        overlay.circle(j.x, j.y, r + 0.5).stroke({ width: 0.16, color: bright, alpha: 1 });
+        overlay.circle(j.x, j.y, r).fill({ color, alpha: 1 });
+        overlay.circle(j.x, j.y, r + 0.09).stroke({ width: 0.1, color: bright, alpha: 1 });
       }
 
       // Labels
@@ -1088,7 +1365,7 @@ export class SceneViewport {
         const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
         const bg = new Graphics();
         bg.roundRect(x0, y0, w, h, 0.45).fill({ color: mixColor(theme.paper, colorHex, 0.24), alpha: 1 });
-        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.24, color, alpha: 1 });
+        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.14, color, alpha: 1 });
         c.addChild(bg);
         c.addChild(t);
         overlayTexts.addChild(c);
@@ -1103,10 +1380,10 @@ export class SceneViewport {
           const bright = mixColor(colorHex, '#ffffff', 0.55);
           if (!pin.hidden) {
             overlay.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
-            overlay.stroke({ width: 0.34, color, alpha: 1, cap: 'round' });
+            overlay.stroke({ width: 0.24, color, alpha: 1, cap: 'round' });
           }
-          overlay.circle(pin.x, pin.y, 0.4).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 0.8).stroke({ width: 0.16, color: bright, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.3).fill({ color, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.52).stroke({ width: 0.1, color: bright, alpha: 1 });
         }
       }
       for (const sheet of scene.sheets) {
@@ -1115,8 +1392,8 @@ export class SceneViewport {
           if (!colorHex) continue;
           const color = hexToNum(colorHex);
           const bright = mixColor(colorHex, '#ffffff', 0.55);
-          overlay.circle(pin.x, pin.y, 0.55).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 1.05).stroke({ width: 0.2, color: bright, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.46).fill({ color, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.78).stroke({ width: 0.12, color: bright, alpha: 1 });
         }
       }
     }
@@ -1130,7 +1407,7 @@ export class SceneViewport {
         const pad = 0.8;
         overlay
           .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
-          .stroke({ width: 0.3, color, alpha: 1 });
+          .stroke({ width: 0.18, color, alpha: 1 });
       }
     }
   }
@@ -1225,6 +1502,8 @@ export class SceneViewport {
         builtTexts: false,
       });
     }
+    this.trackLabelsRoot = new Container();
+    this.baseRoot.addChild(this.trackLabelsRoot);
     this.applyPcbAppearance(scene, appearance, theme);
   }
 
@@ -1263,6 +1542,7 @@ export class SceneViewport {
         if (node) this.baseRoot.addChild(node.container);
       }
     }
+    if (this.trackLabelsRoot) this.baseRoot.addChild(this.trackLabelsRoot);
     const filterSig = JSON.stringify(appearance.filters);
     const filtersChanged = filterSig !== this.textFilterSig;
     this.textFilterSig = filterSig;
@@ -1306,6 +1586,7 @@ export class SceneViewport {
       node.textGroups.hidden.visible = appearance.filters.hiddenText;
     }
     this.applyPcbOverlay();
+    this.scheduleTrackLabels(0);
   }
 
   private buildPcbLayerGeometry(
@@ -1519,6 +1800,7 @@ export class SceneViewport {
     this.overlayRoot.addChild(overlay);
     const overlayTexts = new Container();
     this.overlayRoot.addChild(overlayTexts);
+    this.pcbOverlayLabels = overlayTexts;
     const highlightMap = new Map<number, string>();
     const highlightNames = new Map<number, string>();
     for (const h of state.highlighted) {
@@ -1554,8 +1836,8 @@ export class SceneViewport {
         const color = hexToNum(colorHex);
         const bright = mixColor(colorHex, '#ffffff', 0.5);
         const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        overlay.poly(flat, true).fill({ color, alpha: 0.16 });
-        overlay.poly(flat, true).stroke({ width: 0.16, color: bright, alpha: 1 });
+        overlay.poly(flat, true).fill({ color, alpha: 0.12 });
+        overlay.poly(flat, true).stroke({ width: 0.08, color: bright, alpha: 1 });
       }
 
       // Tracks & arcs: all outer bright outlines first, then solid cores, so
@@ -1565,7 +1847,7 @@ export class SceneViewport {
         const bright = mixColor(colorHex, '#ffffff', 0.55);
         const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
-        overlay.stroke({ width: w + 0.55, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: w + 0.18, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const arc of visibleArcs) {
         const colorHex = hl(arc.net)!;
@@ -1573,14 +1855,14 @@ export class SceneViewport {
         const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
-        overlay.stroke({ width: w + 0.55, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: w + 0.18, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const tr of visibleTracks) {
         const colorHex = hl(tr.net)!;
         const color = hexToNum(colorHex);
         const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
-        overlay.stroke({ width: Math.max(0.14, w + 0.02), color, alpha: 1, cap: 'round' });
+        overlay.stroke({ width: w, color, alpha: 1, cap: 'round' });
       }
       for (const arc of visibleArcs) {
         const colorHex = hl(arc.net)!;
@@ -1588,17 +1870,17 @@ export class SceneViewport {
         const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
-        overlay.stroke({ width: Math.max(0.14, w + 0.02), color, alpha: 1, cap: 'round' });
+        overlay.stroke({ width: w, color, alpha: 1, cap: 'round' });
       }
 
-      // Vias: solid disc with a bright rim.
+      // Vias: solid disc with a thin bright rim.
       for (const v of scene.vias) {
         const colorHex = hl(v.net);
         if (!colorHex) continue;
         const color = hexToNum(colorHex);
         const bright = mixColor(colorHex, '#ffffff', 0.55);
-        overlay.circle(v.x, v.y, v.size / 2 + 0.12).fill({ color, alpha: 1 });
-        overlay.circle(v.x, v.y, v.size / 2 + 0.42).stroke({ width: 0.16, color: bright, alpha: 1 });
+        overlay.circle(v.x, v.y, v.size / 2).fill({ color, alpha: 1 });
+        overlay.circle(v.x, v.y, v.size / 2 + 0.05).stroke({ width: 0.08, color: bright, alpha: 1 });
       }
 
       // Pads: solid highlight shape with a bright outline; no translucent pad
@@ -1611,8 +1893,8 @@ export class SceneViewport {
         const bright = mixColor(colorHex, '#ffffff', 0.55);
         if (pad.shape === 'circle') {
           const r = Math.max(pad.w, pad.h) / 2;
-          overlay.circle(pad.x, pad.y, r + 0.05).fill({ color, alpha: 1 });
-          overlay.circle(pad.x, pad.y, r + 0.18).stroke({ width: 0.18, color: bright, alpha: 1 });
+          overlay.circle(pad.x, pad.y, r).fill({ color, alpha: 1 });
+          overlay.circle(pad.x, pad.y, r + 0.04).stroke({ width: 0.08, color: bright, alpha: 1 });
         } else {
           const local =
             pad.shape === 'oval'
@@ -1620,61 +1902,12 @@ export class SceneViewport {
               : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
           const pts = transformPoints(local, pad.x, pad.y, pad.angle);
           overlay.poly(pts, true).fill({ color, alpha: 1 });
-          overlay.poly(pts, true).stroke({ width: 0.18, color: bright, alpha: 1 });
+          overlay.poly(pts, true).stroke({ width: 0.08, color: bright, alpha: 1 });
         }
       }
 
-      // Net name labels on highlighted copper: longest highlighted track
-      // midpoint (or largest pad) gets a compact pill with the net name.
-      for (const [netId, colorHex] of highlightMap) {
-        let ax: number | null = null;
-        let ay: number | null = null;
-        let bestLen = 0;
-        for (const tr of scene.tracks) {
-          if (tr.net !== netId || !visibleLayers.has(tr.layer)) continue;
-          const len = Math.hypot(tr.end[0] - tr.start[0], tr.end[1] - tr.start[1]);
-          if (len > bestLen) {
-            bestLen = len;
-            ax = (tr.start[0] + tr.end[0]) / 2;
-            ay = (tr.start[1] + tr.end[1]) / 2;
-          }
-        }
-        if (ax == null) {
-          let bestArea = 0;
-          for (const pad of scene.pads) {
-            if (pad.net !== netId) continue;
-            const area = pad.w * pad.h;
-            if (area > bestArea) {
-              bestArea = area;
-              ax = pad.x;
-              ay = pad.y;
-            }
-          }
-        }
-        if (ax == null || ay == null) continue;
-        const name = highlightNames.get(netId) || '';
-        if (!name) continue;
-        const pillH = 1.9;
-        const fontSize = 1.1;
-        const textLocal = makeText(name, fontSize, readableTextOn(colorHex), {
-          font: FONT_MONO,
-          weight: '700',
-          ax: 0.5,
-          ay: 0.5,
-        });
-        const pillW = Math.max(3.2, textLocal.width + 1.5);
-        const pillBg = new Graphics();
-        pillBg.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 0.55).fill({ color: hexToNum(colorHex), alpha: 1 });
-        pillBg
-          .roundRect(-pillW / 2, -pillH / 2, pillW, pillH, 0.55)
-          .stroke({ width: 0.16, color: mixColor(colorHex, '#ffffff', 0.55), alpha: 1 });
-        const c = new Container();
-        c.position.set(ax, ay);
-        textLocal.position.set(0, 0);
-        c.addChild(pillBg, textLocal);
-        overlayTexts.addChild(c);
-      }
     }
+    this.refreshPcbOverlayLabels();
 
     // Selected footprint outline.
     if (state.selectedRef) {
@@ -1705,7 +1938,7 @@ export class SceneViewport {
         const pad = 0.7;
         overlay
           .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.8)
-          .stroke({ width: 0.28, color, alpha: 1 });
+          .stroke({ width: 0.18, color, alpha: 1 });
       }
     }
   }

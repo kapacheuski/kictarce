@@ -1006,6 +1006,7 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                 "footprintText": False,
                 "hiddenText": False,
                 "padNumbers": False,
+                "trackNetNames": True,
             },
             "zoneMode": "filled",
             "showRatsnest": True,

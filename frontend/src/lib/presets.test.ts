@@ -16,7 +16,7 @@ function baseAppearance(): PcbAppearance {
     layerStates: makeDefaultLayerStates(layers),
     collapsedGroups: {},
     objectOpacity: { tracks: 1, vias: 1, pads: 1, zones: 0.35 },
-    filters: { references: true, values: false, footprintText: false, hiddenText: false, padNumbers: false },
+    filters: { references: true, values: false, footprintText: false, hiddenText: false, padNumbers: false, trackNetNames: true },
     presetName: 'usual',
     zoneMode: 'filled',
     showRatsnest: true,

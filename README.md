@@ -105,10 +105,12 @@ available, and is skipped otherwise. The viewer runtime itself does not need
 - **Net highlighting:** clicking a wire/label/pin/track/via/pad/net highlights
   its full net across schematic and PCB; highlighted net chips with Fit/Clear;
   per-net color; hover readout with coordinates and net name. Highlighted
-  copper uses opaque bright-outline strokes/fills with a clean screen-space
-  focus veil (no alpha-overlap dark spots at wire bends or junctions), and
-  shows a net-name pill on highlighted PCB copper; highlighted schematic
-  labels use high-contrast pills.
+  copper uses thin bright outlines with a clean screen-space focus veil (no
+  alpha-overlap dark spots at wire bends or junctions); net names appear as
+  small text along highlighted tracks, and track net names can also be shown
+  on the active copper layer across the board once zoomed in enough (toggle in
+  Visibility filters → Track net names). Highlighted schematic labels use
+  high-contrast pills.
 - **Synchronized split view:** side-by-side or stacked draggable divider,
   independent pane cameras with cursor-centred wheel zoom, pinch/drag pan on
   touch, shared selection/highlight via link map, optional “Reveal other pane”,
