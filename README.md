@@ -109,10 +109,11 @@ available, and is skipped otherwise. The viewer runtime itself does not need
   alpha-overlap dark spots at wire bends or junctions; veil strength is
   adjustable with the **Dim** slider in the toolbar); net names appear as small
   text sized to 70% of track width along highlighted tracks (only on segments
-  long enough to fit the text), and track net names can also be shown on the
+  long enough to fit the text); pad net names are drawn inside pads whenever
+  the pad has enough space. Track and pad net names can also be shown on the
   active copper layer across the board once zoomed in enough (toggle in
-  Visibility filters → Track net names). Highlighted schematic labels use
-  high-contrast pills.
+  Visibility filters → Track & pad net names). Highlighted schematic labels
+  use high-contrast pills.
 - **Synchronized split view:** side-by-side or stacked draggable divider,
   independent pane cameras with cursor-centred wheel zoom, pinch/drag pan on
   touch, shared selection/highlight via link map, optional “Reveal other pane”,

@@ -439,6 +439,78 @@ export class SceneViewport {
     return true;
   }
 
+  private addPadLabel(
+    container: Container,
+    pad: PcbPad,
+    name: string,
+    fill: string,
+    stroke: { color: string; width: number } | undefined,
+    placed?: { x1: number; y1: number; x2: number; y2: number }[],
+    minVisiblePx = 2.5,
+  ): boolean {
+    if (!name || pad.w <= 0 || pad.h <= 0) return false;
+    const scale = this.camera.scale;
+    const padAngle = ((pad.angle || 0) * Math.PI) / 180;
+    // Orient text along the pad's longer local axis.
+    let length: number;
+    let thickness: number;
+    let rotation: number;
+    if (pad.w >= pad.h) {
+      length = pad.w;
+      thickness = pad.h;
+      rotation = -padAngle;
+    } else {
+      length = pad.h;
+      thickness = pad.w;
+      rotation = Math.PI / 2 - padAngle;
+    }
+    // Keep pad text upright (read left-to-right / bottom-to-top).
+    let deg = (rotation * 180) / Math.PI;
+    deg = ((deg % 180) + 180) % 180;
+    if (deg > 90) deg -= 180;
+    rotation = (deg * Math.PI) / 180;
+    // Fit inside the pad with margins, shrinking the text to fit if needed.
+    const maxHeight = thickness * 0.48;
+    const maxByLength = (length * 0.72) / Math.max(1, name.length * 0.85);
+    const fontSizeWorld = Math.min(maxHeight, maxByLength);
+    const capPx = fontSizeWorld * scale;
+    if (capPx < minVisiblePx || fontSizeWorld < 0.012) return false;
+    const estWidthPx = name.length * capPx * 0.85;
+    if (estWidthPx > length * scale * 0.74) return false;
+    const screenMid = this.camera.worldToScreen(pad.x, pad.y, this.width, this.height);
+    const halfW = (estWidthPx + 2) / 2;
+    const halfH = capPx * 0.72;
+    const ca = Math.abs(Math.cos(rotation));
+    const sa = Math.abs(Math.sin(rotation));
+    const bx = halfW * ca + halfH * sa;
+    const by = halfW * sa + halfH * ca;
+    const rect = {
+      x1: screenMid.x - bx,
+      y1: screenMid.y - by,
+      x2: screenMid.x + bx,
+      y2: screenMid.y + by,
+    };
+    if (placed) {
+      for (const r of placed) {
+        if (!(rect.x2 < r.x1 - 1 || rect.x1 > r.x2 + 1 || rect.y2 < r.y1 - 1 || rect.y1 > r.y2 + 1)) {
+          return false;
+        }
+      }
+      placed.push(rect);
+    }
+    const t = makeText(name, fontSizeWorld, fill, {
+      font: FONT_MONO,
+      weight: '700',
+      ax: 0.5,
+      ay: 0.5,
+      rotation,
+      stroke,
+    });
+    t.position.set(pad.x, pad.y);
+    container.addChild(t);
+    return true;
+  }
+
   private scheduleTrackLabels(delay = 90): void {
     if (this.kind !== 'pcb') return;
     if (this.trackLabelsTimer != null) {
@@ -495,6 +567,25 @@ export class SceneViewport {
           Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
       );
     const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    // Pads first: if a pad has enough space, its net name sits inside it.
+    const labelPads = scene.pads
+      .filter((pad) => pad.net != null && highlightMap.has(pad.net) && pad.layers.some((l) => visibleLayers.has(l)))
+      .sort((a, b) => b.w * b.h - a.w * a.h);
+    for (const pad of labelPads) {
+      if (pad.net == null) continue;
+      const colorHex = highlightMap.get(pad.net);
+      const name = highlightNames.get(pad.net) || pad.netName || '';
+      if (!colorHex || !name) continue;
+      this.addPadLabel(
+        this.pcbOverlayLabels,
+        pad,
+        name,
+        readableTextOn(colorHex),
+        { color: colorHex, width: 1.5 },
+        placed,
+        2.5,
+      );
+    }
     for (const tr of labelTracks) {
       if (tr.net == null) continue;
       const colorHex = highlightMap.get(tr.net);
@@ -559,6 +650,7 @@ export class SceneViewport {
       );
     const visibleCopper = new Map<string, string>();
     const topLayer = visibleCopperLayers[0];
+    let topColor = theme.symbol;
     if (topLayer) {
       const ls =
         appearance.layerStates[topLayer.technicalName] ?? {
@@ -566,8 +658,41 @@ export class SceneViewport {
           color: topLayer.color,
           opacity: topLayer.opacity,
         };
-      const tinted = mixHexString(ls.color || topLayer.color, textTint, theme.mode === 'dark' ? 0.42 : 0.1);
+      topColor = ls.color || topLayer.color;
+      const tinted = mixHexString(topColor, textTint, theme.mode === 'dark' ? 0.42 : 0.1);
       visibleCopper.set(topLayer.technicalName, tinted);
+    }
+    const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    let count = 0;
+    // Pad net names on the active-side top copper layer, when they fit.
+    if (topLayer) {
+      const padCandidates = scene.pads
+        .filter((pad) => {
+          if (pad.net == null || !pad.netName || highlightIds.has(pad.net)) return false;
+          if (!pad.layers.includes(topLayer.technicalName)) return false;
+          const mx = pad.x;
+          const my = pad.y;
+          return mx >= minx && mx <= maxx && my >= miny && my <= maxy;
+        })
+        .sort((a, b) => b.w * b.h - a.w * a.h);
+      const padTextFill = readableTextOn(topColor);
+      for (const pad of padCandidates) {
+        if (!pad.netName) continue;
+        if (
+          this.addPadLabel(
+            this.trackLabelsRoot,
+            pad,
+            pad.netName,
+            padTextFill,
+            undefined,
+            placed,
+            2.5,
+          )
+        ) {
+          count++;
+          if (count >= 400) break;
+        }
+      }
     }
     const candidates = scene.tracks
       .filter((tr) => {
@@ -582,9 +707,7 @@ export class SceneViewport {
           Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) -
           Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
       );
-    const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
     const stroke = { color: theme.canvasBg, width: 1.5 };
-    let count = 0;
     for (const tr of candidates) {
       if (!tr.netName) continue;
       const fill = visibleCopper.get(tr.layer) || theme.note;
