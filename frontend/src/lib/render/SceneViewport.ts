@@ -213,6 +213,8 @@ export class SceneViewport {
     w: number;
     h: number;
     rot: number;
+    ax: number;
+    ay: number;
   }[] = [];
 
   // pcb build caches
@@ -877,6 +879,8 @@ export class SceneViewport {
         w: w + 0.6,
         h: h + 0.5,
         rot,
+        ax,
+        ay,
       });
     }
 
@@ -1522,21 +1526,19 @@ export class SceneViewport {
   }
 
   private hitTestSchematic(scene: SchematicScene, x: number, y: number, tol: number): HitResult | null {
-    // Labels first (text pills).
+    // Labels first (text pills). Use the same anchor/rotation as the pill background.
     for (const box of this.labelHitBoxes) {
       const dx = x - box.cx;
       const dy = y - box.cy;
-      const c = Math.cos(-box.rot);
-      const s = Math.sin(-box.rot);
-      const lx = dx * c - dy * s;
-      const ly = dx * s + dy * c;
-      // Box is positioned relative to anchor; approximate centered around anchor for hit testing.
-      if (Math.abs(lx) <= box.w / 2 + 0.25 && Math.abs(ly) <= box.h / 2 + 0.25) {
-        const l = box.label;
-        return { kind: 'label', netId: l.net, netName: l.netName, label: l.text, item: l };
-      }
-      // Also test at exact anchor to cover non-centered justify.
-      if (Math.hypot(x - box.cx, y - box.cy) <= tol * 0.8) {
+      // Container is rotated by box.rot; inverse-transform the pointer into label space.
+      // Container local Y matches screen Y (both Y-down) under Pixi rotation.
+      const c = Math.cos(box.rot);
+      const s = Math.sin(box.rot);
+      const lx = dx * c + dy * s;
+      const ly = -dx * s + dy * c;
+      const x0 = box.ax === 1 ? -box.w : box.ax === 0 ? 0 : -box.w / 2;
+      const y0 = box.ay === 1 ? -box.h : box.ay === 0 ? 0 : -box.h / 2;
+      if (lx >= x0 - 0.25 && lx <= x0 + box.w + 0.25 && ly >= y0 - 0.25 && ly <= y0 + box.h + 0.25) {
         const l = box.label;
         return { kind: 'label', netId: l.net, netName: l.netName, label: l.text, item: l };
       }
@@ -1877,5 +1879,3 @@ export class SceneViewport {
     this.applyCamera();
   }
 }
-
-const F_CU_FALLBACK = 'F.Cu';
