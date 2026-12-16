@@ -1,0 +1,200 @@
+<script lang="ts">
+  import { onMount, onDestroy, tick } from 'svelte';
+  import { app } from '../lib/state.svelte';
+  import { paletteFor } from '../lib/theme';
+  import { SceneViewport, type PaneKind, type ViewportState } from '../lib/render/SceneViewport';
+  import Icon from './Icon.svelte';
+
+  let { kind }: { kind: PaneKind } = $props();
+
+  let host: HTMLDivElement | undefined = $state();
+  let viewport: SceneViewport | null = null;
+  let initialized = $state(false);
+  let zoomPct = $state(100);
+  let copied = $state(false);
+  let destroyed = false;
+  let lastRevealKey = '';
+
+  const scene = $derived(kind === 'schematic' ? app.schScene : app.pcbScene);
+  const loading = $derived(kind === 'schematic' ? app.loadingSch : app.loadingPcb);
+  const unavailable = $derived(kind === 'schematic' ? !app.project?.rootSch : !app.project?.board);
+
+  function currentState(): ViewportState {
+    return {
+      theme: paletteFor(app.resolvedTheme),
+      resolvedTheme: app.resolvedTheme,
+      highlighted: app.highlighted.map((h) => ({ ...h })),
+      selectedRef: app.selectedRef,
+      pcbAppearance: kind === 'pcb' ? JSON.parse(JSON.stringify(app.pcbAppearance)) : undefined,
+    };
+  }
+
+  $effect(() => {
+    // Track all state fields that affect canvas rendering.
+    const snapshot = currentState();
+    if (initialized && viewport) {
+      viewport.applyState(snapshot);
+    }
+  });
+
+  $effect(() => {
+    const s = scene;
+    if (initialized && viewport) {
+      viewport.applyState(currentState());
+      viewport.setScene(s);
+    }
+  });
+
+  $effect(() => {
+    // Synchronized split view: reveal selected/highlighted objects in the other pane.
+    if (!initialized || !viewport) return;
+    if (!app.revealOther || app.viewMode !== 'split' || app.activePane === kind) return;
+    const hl = app.highlighted;
+    const ref = app.selectedRef;
+    const signature = JSON.stringify(hl.map((h) => [h.key, h.schId, h.pcbId])) + '|' + ref;
+    if (signature === lastRevealKey) return;
+    lastRevealKey = signature;
+    const ids = new Set<number>();
+    for (const h of hl) {
+      const id = kind === 'schematic' ? h.schId : h.pcbId;
+      if (id != null) ids.add(id);
+    }
+    if (ids.size) viewport.fitToNetIds(ids);
+    else if (ref) viewport.fitToRef(ref);
+  });
+
+  function handleFitAll() {
+    if (!viewport) return;
+    if (app.viewMode === 'split' && app.activePane !== kind) return;
+    viewport.fitScene();
+  }
+
+  function handleFitHighlight() {
+    if (!viewport) return;
+    if (app.viewMode === 'split' && app.activePane !== kind) return;
+    const ids = new Set<number>();
+    for (const h of app.highlighted) {
+      const id = kind === 'schematic' ? h.schId : h.pcbId;
+      if (id != null) ids.add(id);
+    }
+    viewport.fitToNetIds(ids);
+  }
+
+  async function copyLink() {
+    try {
+      app.syncUrl();
+      await navigator.clipboard.writeText(window.location.href);
+      copied = true;
+      setTimeout(() => (copied = false), 1400);
+      app.showToast('View link copied', 'info');
+    } catch {
+      app.showToast('Could not copy link', 'warn');
+    }
+  }
+
+  onMount(async () => {
+    if (!host) return;
+    const vp = new SceneViewport(host, kind, {
+      onActivate: () => app.setActivePane(kind),
+      onClick: (hit, additive) => {
+        if (kind === 'schematic') app.handleSchematicHit(hit, additive);
+        else app.handlePcbHit(hit, additive);
+      },
+      onHover: (hit, world, screen, scale) => {
+        app.updateHover({
+          pane: kind,
+          worldX: world.x,
+          worldY: world.y,
+          netName: hit?.netName ?? null,
+          kind: hit?.kind,
+          label: hit?.label,
+          scale,
+        });
+      },
+      onCamera: (_scale, percent) => {
+        zoomPct = percent;
+      },
+    });
+    viewport = vp;
+    await vp.init();
+    if (destroyed) return;
+    initialized = true;
+    await tick();
+    vp.applyState(currentState());
+    vp.setScene(kind === 'schematic' ? app.schScene : app.pcbScene);
+    window.addEventListener('kv-fit-all', handleFitAll);
+    window.addEventListener('kv-fit-highlight', handleFitHighlight);
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    window.removeEventListener('kv-fit-all', handleFitAll);
+    window.removeEventListener('kv-fit-highlight', handleFitHighlight);
+    viewport?.destroy();
+    viewport = null;
+  });
+
+  const sheetInfo = $derived.by(() => {
+    if (kind !== 'schematic' || !app.schScene) return null;
+    const path = app.schScene.sheetPath?.length ? app.schScene.sheetPath.join(' / ') : 'Root';
+    return `${path} · p.${app.schScene.page}`;
+  });
+
+  const pcbInfo = $derived.by(() => {
+    if (kind !== 'pcb' || !app.pcbScene) return null;
+    return `${app.pcbScene.file} · ${app.pcbScene.layers.filter((l) => l.group === 'copper').length} Cu`;
+  });
+</script>
+
+<div class="canvas-pane">
+  <div class="pane-chrome">
+    <div class="pane-badge">
+      <Icon name={kind === 'schematic' ? 'schematic' : 'pcb'} size={14} />
+      <span>{kind === 'schematic' ? 'Schematic' : 'PCB'}</span>
+      <span class="sub">{kind === 'schematic' ? sheetInfo || '' : pcbInfo || ''}</span>
+    </div>
+    <div class="pane-tools">
+      {#if kind === 'pcb' && app.pcbScene}
+        <button
+          class:active={app.pcbAppearance.activeSide === 'bottom'}
+          title="Flip board top/bottom (Space)"
+          onclick={() => app.setActiveSide(app.pcbAppearance.activeSide === 'top' ? 'bottom' : 'top')}
+        >
+          <Icon name="flip" size={13} />
+          {app.pcbAppearance.activeSide === 'top' ? 'Top' : 'Bottom'}
+        </button>
+      {/if}
+      <button title="Fit to view (F)" onclick={() => (viewport ? viewport.fitScene() : null)}>
+        <Icon name="fit" size={13} />
+        Fit
+      </button>
+      <span class="zoom-readout">{zoomPct}%</span>
+      <button title={copied ? 'Copied!' : 'Copy view link'} onclick={copyLink}>
+        <Icon name={copied ? 'check' : 'copy'} size={13} />
+      </button>
+    </div>
+  </div>
+
+  <div class="canvas-host" bind:this={host} role="application" aria-label={kind === 'schematic' ? 'Schematic canvas' : 'PCB canvas'}></div>
+
+  {#if unavailable && !loading}
+    <div class="pane-overlay-state">
+      <div class="state-card">
+        <Icon name="info" size={17} />
+        <span>{kind === 'schematic' ? 'No schematic found in this project.' : 'No board file found in this project.'}</span>
+      </div>
+    </div>
+  {:else if !scene && loading}
+    <div class="pane-overlay-state">
+      <div class="state-card"><span class="spinner"></span><span>Loading {kind === 'schematic' ? 'schematic' : 'board'}…</span></div>
+    </div>
+  {:else if !scene && !loading && (app.loadingProject || app.projectsLoading)}
+    <div class="pane-overlay-state">
+      <div class="state-card"><span class="spinner"></span><span>Reading project…</span></div>
+    </div>
+  {:else if !scene && !loading}
+    <div class="pane-overlay-state">
+      <div class="state-card"><Icon name="info" size={17} /><span>No scene loaded.</span></div>
+    </div>
+  {/if}
+</div>

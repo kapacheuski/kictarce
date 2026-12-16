@@ -1,0 +1,1881 @@
+import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { Camera, type Extent } from '../camera';
+import {
+  type CanvasPalette,
+  type ResolvedTheme,
+  hexToNumber,
+  parseColor,
+} from '../theme';
+import type {
+  HighlightEntry,
+  LayerState,
+  PcbAppearance,
+  PcbPad,
+  PcbScene,
+  PcbText,
+  SchematicLabel,
+  SchematicScene,
+  SchematicSymbol,
+} from '../types';
+
+export type PaneKind = 'schematic' | 'pcb';
+
+export interface ViewportState {
+  theme: CanvasPalette;
+  resolvedTheme: ResolvedTheme;
+  highlighted: HighlightEntry[];
+  selectedRef: string;
+  pcbAppearance?: PcbAppearance;
+}
+
+export interface ViewportCallbacks {
+  onClick(hit: HitResult | null, additive: boolean): void;
+  onHover(
+    hit: HitResult | null,
+    world: { x: number; y: number },
+    screen: { x: number; y: number },
+    scale: number,
+  ): void;
+  onCamera(scale: number, percent: number): void;
+  onActivate(): void;
+}
+
+export interface HitResult {
+  kind: string;
+  netId?: number | null;
+  netName?: string | null;
+  ref?: string;
+  symbol?: SchematicSymbol;
+  sheet?: any;
+  target?: string | null;
+  layer?: string;
+  label?: string;
+  item?: any;
+}
+
+const FONT_SANS = 'DejaVu Sans, Inter, system-ui, sans-serif';
+const FONT_MONO = 'DejaVu Sans Mono, ui-monospace, monospace';
+const TEXT_BASE_PX = 32;
+const TEXT_SIZE_RATIO = 1 / 23;
+
+const cameraCache = new Map<string, Camera>();
+
+function clamp(v: number, a: number, b: number): number {
+  return Math.max(a, Math.min(b, v));
+}
+
+function distPointSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-12) return Math.hypot(px - ax, py - ay);
+  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = clamp(t, 0, 1);
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function pointInPolygon(px: number, py: number, pts: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0];
+    const yi = pts[i][1];
+    const xj = pts[j][0];
+    const yj = pts[j][1];
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function normalizeTextRotation(angle: number): number {
+  let a = ((angle % 360) + 360) % 360;
+  if (a >= 180) a -= 180;
+  return (a * Math.PI) / 180;
+}
+
+function textAnchor(justify: string): { ax: number; ay: number } {
+  const j = (justify || '').toLowerCase();
+  let ax = 0.5;
+  let ay = 0.5;
+  if (/\bleft\b/.test(j)) ax = 0;
+  else if (/\bright\b/.test(j)) ax = 1;
+  if (/\btop\b/.test(j)) ay = 0;
+  else if (/\bbottom\b/.test(j)) ay = 1;
+  return { ax, ay };
+}
+
+function makeText(
+  text: string,
+  sizeMm: number,
+  color: string,
+  opts: { font?: string; weight?: string; ax?: number; ay?: number; rotation?: number } = {},
+): Text {
+  const style = new TextStyle({
+    fontFamily: opts.font || FONT_SANS,
+    fontSize: TEXT_BASE_PX,
+    fill: color,
+    fontWeight: (opts.weight || '500') as any,
+    align: 'left',
+  });
+  const t = new Text({ text, style });
+  t.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
+  if (opts.rotation) t.rotation = opts.rotation;
+  const scale = Math.max(0.01, sizeMm * TEXT_SIZE_RATIO);
+  t.scale.set(scale, scale);
+  return t;
+}
+
+function colorAlpha(css: string | undefined | null, fallback = 0xffffff): { color: number; alpha: number } {
+  const parsed = parseColor(css, 1);
+  if (!parsed) return { color: fallback, alpha: 1 };
+  return parsed;
+}
+
+function hexToNum(hex: string, fallback = 0xffffff): number {
+  const parsed = parseColor(hex, 1);
+  return parsed ? parsed.color : fallback;
+}
+
+function padLocalPoints(w: number, h: number, radius: number): number[][] {
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = Math.max(0, Math.min(radius, hw, hh));
+  if (r < 1e-4) {
+    return [
+      [-hw, -hh],
+      [hw, -hh],
+      [hw, hh],
+      [-hw, hh],
+    ];
+  }
+  const pts: number[][] = [];
+  const corners: [number, number, number][] = [
+    [hw - r, -hh + r, -90],
+    [hw - r, hh - r, 0],
+    [-hw + r, hh - r, 90],
+    [-hw + r, -hh + r, 180],
+  ];
+  for (const [cx, cy, startDeg] of corners) {
+    for (let i = 0; i <= 4; i++) {
+      const a = ((startDeg + (i * 90) / 4) * Math.PI) / 180;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  }
+  return pts;
+}
+
+function transformPoints(local: number[][], x: number, y: number, angleDeg: number): number[] {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const flat: number[] = [];
+  for (const [lx, ly] of local) {
+    // Pads are rotated counter-clockwise visually in screen space.
+    flat.push(x + lx * c + ly * s, y - lx * s + ly * c);
+  }
+  return flat;
+}
+
+export class SceneViewport {
+  readonly kind: PaneKind;
+  private container: HTMLElement;
+  private callbacks: ViewportCallbacks;
+  private app: Application | null = null;
+  private world = new Container();
+  private baseRoot = new Container();
+  private overlayRoot = new Container();
+  private camera = new Camera();
+  private width = 1;
+  private height = 1;
+  private initialized = false;
+  private destroyed = false;
+  private scene: SchematicScene | PcbScene | null = null;
+  private sceneKey = '';
+  private lastState: ViewportState | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private pendingFit = true;
+  private rafId: number | null = null;
+
+  // pointer state
+  private pointers = new Map<number, { x: number; y: number }>();
+  private dragPointer: number | null = null;
+  private lastDrag = { x: 0, y: 0 };
+  private dragMoved = false;
+  private pointerDownAt = 0;
+  private pinchDist = 0;
+  private pinchCenter = { x: 0, y: 0 };
+
+  // schematic build caches
+  private labelHitBoxes: {
+    label: SchematicLabel;
+    cx: number;
+    cy: number;
+    w: number;
+    h: number;
+    rot: number;
+  }[] = [];
+
+  // pcb build caches
+  private layerNodes = new Map<
+    string,
+    {
+      container: Container;
+      zones: Graphics;
+      tracks: Graphics;
+      vias: Graphics;
+      pads: Graphics;
+      graphics: Graphics;
+      texts: Container;
+      textGroups: Record<string, Container>;
+      builtColor: string;
+      builtZoneMode: string;
+      builtFilters: string;
+      builtTexts: boolean;
+    }
+  >();
+  private pcbLayerByTech = new Map<string, { order: number; group: string; color: string; name: string }>();
+  private zoneBBoxes = new Map<string, [number, number, number, number]>();
+  private padsByFootprint = new Map<string, PcbPad[]>();
+  private pcbAppearance: PcbAppearance | null = null;
+  private viaLayers = new Map<string, string[]>();
+  private copperLayersTopDown: string[] = [];
+  private builtLayerOrderSig = '';
+  private textFilterSig = '';
+
+  constructor(container: HTMLElement, kind: PaneKind, callbacks: ViewportCallbacks) {
+    this.container = container;
+    this.kind = kind;
+    this.callbacks = callbacks;
+    this.bindDomEvents();
+  }
+
+  get cameraRef(): Camera {
+    return this.camera;
+  }
+
+  async init(): Promise<void> {
+    if (this.initialized) return;
+    const app = new Application();
+    await app.init({
+      width: Math.max(1, this.container.clientWidth),
+      height: Math.max(1, this.container.clientHeight),
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      preference: 'webgl',
+      autoStart: false, // render on demand for battery life and smooth static views
+    });
+    if (this.destroyed) {
+      app.destroy(true, { children: true });
+      return;
+    }
+    this.app = app;
+    app.canvas.style.display = 'block';
+    app.canvas.style.width = '100%';
+    app.canvas.style.height = '100%';
+    app.stage.addChild(this.world);
+    this.world.addChild(this.baseRoot);
+    this.world.addChild(this.overlayRoot);
+    this.container.appendChild(app.canvas);
+    this.width = Math.max(1, this.container.clientWidth);
+    this.height = Math.max(1, this.container.clientHeight);
+    this.initialized = true;
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(this.container);
+    this.applyCamera();
+    if (this.scene) {
+      this.buildScene();
+      if (this.lastState) this.applyStateToScene(this.lastState);
+    }
+    this.requestRender();
+  }
+
+  private requestRender(): void {
+    if (!this.app || this.destroyed || this.rafId != null) return;
+    this.rafId = requestAnimationFrame(() => {
+      this.rafId = null;
+      if (!this.app || this.destroyed) return;
+      try {
+        this.app.render();
+      } catch {}
+    });
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    this.resizeObserver = null;
+    if (this.rafId != null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.app) {
+      try {
+        this.app.destroy(true, { children: true });
+      } catch {}
+      this.app = null;
+    }
+    this.container.innerHTML = '';
+  }
+
+  // --- DOM / interaction ---------------------------------------------
+  private bindDomEvents(): void {
+    this.container.style.touchAction = 'none';
+    this.container.addEventListener('wheel', this.onWheel, { passive: false });
+    this.container.addEventListener('pointerdown', this.onPointerDown);
+    this.container.addEventListener('pointermove', this.onPointerMove);
+    this.container.addEventListener('pointerup', this.onPointerUp);
+    this.container.addEventListener('pointercancel', this.onPointerUp);
+    this.container.addEventListener('pointerleave', this.onPointerLeave);
+    this.container.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  private localPoint(e: PointerEvent | WheelEvent | MouseEvent): { x: number; y: number } {
+    const rect = this.container.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    const p = this.localPoint(e);
+    const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+    const factor = Math.exp(-clamp(delta, -1200, 1200) * (e.ctrlKey ? 0.008 : 0.0016));
+    this.camera.zoomAt(p.x, p.y, factor, this.width, this.height);
+    this.applyCamera();
+    this.emitHover(p.x, p.y);
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.callbacks.onActivate();
+    const p = this.localPoint(e);
+    this.pointers.set(e.pointerId, p);
+    try {
+      this.container.setPointerCapture(e.pointerId);
+    } catch {}
+    if (this.pointers.size === 2) {
+      const pts = [...this.pointers.values()];
+      this.pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      this.pinchCenter = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      this.dragPointer = null;
+      this.dragMoved = true;
+      return;
+    }
+    if (e.button === 0 || e.button === 1) {
+      this.dragPointer = e.pointerId;
+      this.lastDrag = p;
+      this.dragStart = p;
+      this.dragMoved = false;
+      this.pointerDownAt = performance.now();
+      this.container.style.cursor = 'grabbing';
+    }
+  };
+
+  private dragStart = { x: 0, y: 0 };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    const p = this.localPoint(e);
+    if (this.pointers.has(e.pointerId)) {
+      this.pointers.set(e.pointerId, p);
+    }
+    if (this.pointers.size === 2) {
+      const pts = [...this.pointers.values()];
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+      if (this.pinchDist > 0 && dist > 0) {
+        // Pan by fingers movement, then zoom around midpoint.
+        this.camera.panByPixels(center.x - this.pinchCenter.x, center.y - this.pinchCenter.y);
+        this.camera.zoomAt(center.x, center.y, dist / this.pinchDist, this.width, this.height);
+        this.applyCamera();
+      }
+      this.pinchDist = dist;
+      this.pinchCenter = center;
+      return;
+    }
+    if (this.dragPointer === e.pointerId) {
+      const dx = p.x - this.lastDrag.x;
+      const dy = p.y - this.lastDrag.y;
+      this.camera.panByPixels(dx, dy);
+      this.lastDrag = p;
+      if (Math.hypot(p.x - this.dragStart.x, p.y - this.dragStart.y) > 3) this.dragMoved = true;
+      this.applyCamera();
+      return;
+    }
+    this.emitHover(p.x, p.y);
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    const p = this.localPoint(e);
+    const wasDragging = this.dragPointer === e.pointerId;
+    const moved = this.dragMoved;
+    const downAt = this.pointerDownAt;
+    this.pointers.delete(e.pointerId);
+    try {
+      this.container.releasePointerCapture(e.pointerId);
+    } catch {}
+    if (this.pointers.size < 2) this.pinchDist = 0;
+    if (wasDragging) {
+      this.dragPointer = null;
+      this.dragMoved = false;
+      this.container.style.cursor = 'grab';
+      if (!moved && e.button === 0 && p.x >= 0 && p.y >= 0 && p.x <= this.width && p.y <= this.height && performance.now() - downAt < 700) {
+        const world = this.camera.screenToWorld(p.x, p.y, this.width, this.height);
+        const hit = this.hitTest(world.x, world.y, true);
+        this.callbacks.onClick(hit, e.shiftKey || e.ctrlKey || e.metaKey);
+      }
+    }
+  };
+
+  private onPointerLeave = (): void => {
+    if (this.dragPointer == null) {
+      this.callbacks.onHover(null, { x: 0, y: 0 }, { x: 0, y: 0 }, this.camera.scale);
+    }
+  };
+
+  private emitHover(sx: number, sy: number): void {
+    if (!this.scene) return;
+    const world = this.camera.screenToWorld(sx, sy, this.width, this.height);
+    const hit = this.hitTest(world.x, world.y, false);
+    this.container.style.cursor = hit ? 'pointer' : 'grab';
+    this.callbacks.onHover(hit, world, { x: sx, y: sy }, this.camera.scale);
+  }
+
+  private handleResize(): void {
+    if (!this.app) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.app.renderer.resize(w, h);
+    if (this.pendingFit && this.scene) {
+      this.fitScene();
+      this.pendingFit = false;
+    }
+    this.applyCamera();
+    this.requestRender();
+  }
+
+  private applyCamera(): void {
+    if (!this.world) return;
+    this.world.scale.set(this.camera.flipX ? -this.camera.scale : this.camera.scale, this.camera.scale);
+    const tx = this.camera.flipX
+      ? this.width / 2 + this.camera.centerX * this.camera.scale
+      : this.width / 2 - this.camera.centerX * this.camera.scale;
+    const ty = this.height / 2 - this.camera.centerY * this.camera.scale;
+    this.world.position.set(tx, ty);
+    this.callbacks.onCamera(this.camera.scale, this.camera.zoomPercent());
+    this.requestRender();
+  }
+
+  fitScene(): void {
+    if (!this.scene) return;
+    const extent: Extent = this.scene.extent;
+    this.camera.fit(extent, this.width, this.height, 44);
+    cameraCache.set(this.sceneKey, this.camera.clone());
+    this.applyCamera();
+  }
+
+  // --- scene management ----------------------------------------------
+  setScene(scene: SchematicScene | PcbScene | null): void {
+    if (!scene) {
+      this.scene = null;
+      this.sceneKey = '';
+      this.clearRoot(this.baseRoot);
+      this.clearRoot(this.overlayRoot);
+      return;
+    }
+    const newKey =
+      scene.kind === 'schematic'
+        ? `schematic:${scene.projectId}:${scene.sheetId}`
+        : `pcb:${scene.projectId}`;
+    const sameKey = newKey === this.sceneKey;
+    this.scene = scene;
+    this.sceneKey = newKey;
+    if (sameKey) {
+      // Keep current camera across live updates of the same sheet/board.
+      cameraCache.set(newKey, this.camera.clone());
+    } else {
+      const cached = cameraCache.get(newKey);
+      if (cached) {
+        this.camera = cached.clone();
+      } else {
+        this.pendingFit = true;
+        if (this.width > 10 && this.height > 10) {
+          this.fitScene();
+          this.pendingFit = false;
+        }
+      }
+      if (this.kind === 'pcb') {
+        this.camera.flipX = false;
+      }
+    }
+    if (this.kind === 'pcb') {
+      this.camera.flipX = !!this.lastState?.pcbAppearance?.mirror;
+    }
+    if (this.initialized) {
+      this.buildScene();
+      if (this.lastState) this.applyStateToScene(this.lastState);
+      if (this.pendingFit && this.width > 10 && this.height > 10) {
+        this.fitScene();
+        this.pendingFit = false;
+      }
+      this.applyCamera();
+      this.requestRender();
+    }
+  }
+
+  applyState(state: ViewportState): void {
+    const themeChanged = this.lastState?.resolvedTheme !== state.resolvedTheme;
+    this.lastState = state;
+    this.container.style.background = state.theme.canvasBg;
+    if (state.pcbAppearance) {
+      this.pcbAppearance = state.pcbAppearance;
+      if (this.kind === 'pcb') {
+        const nextFlip = !!state.pcbAppearance.mirror;
+        if (this.camera.flipX !== nextFlip) {
+          this.camera.flipX = nextFlip;
+          this.applyCamera();
+        }
+      }
+    }
+    if (this.initialized && this.scene) {
+      if (themeChanged) {
+        this.buildScene();
+      } else {
+        this.applyStateToScene(state);
+      }
+      this.requestRender();
+    }
+  }
+
+  private clearRoot(root: Container): void {
+    const children = [...root.children];
+    root.removeChildren();
+    for (const child of children) {
+      try {
+        child.destroy({ children: true });
+      } catch {}
+    }
+  }
+
+  private buildScene(): void {
+    this.clearRoot(this.baseRoot);
+    this.clearRoot(this.overlayRoot);
+    this.labelHitBoxes = [];
+    this.layerNodes.clear();
+    this.zoneBBoxes.clear();
+    this.padsByFootprint.clear();
+    this.pcbLayerByTech.clear();
+    this.viaLayers.clear();
+    this.copperLayersTopDown = [];
+    this.builtLayerOrderSig = '';
+    this.textFilterSig = '';
+    if (!this.scene) return;
+    if (this.scene.kind === 'schematic') {
+      this.buildSchematicBase(this.scene);
+    } else {
+      this.buildPcbBase(this.scene);
+    }
+  }
+
+  // --- schematic rendering -------------------------------------------
+  private buildSchematicBase(scene: SchematicScene): void {
+    const theme = this.lastState?.theme;
+    if (!theme) return;
+    const paper = new Graphics();
+    const { width, height } = scene.paper;
+    paper.rect(0, 0, width, height).fill({ color: hexToNum(theme.paper) });
+    paper.rect(4, 4, width - 8, height - 8).stroke({ width: 0.25, color: hexToNum(theme.paperBorder), alpha: 0.8 });
+    paper.moveTo(4, height - 30).lineTo(width - 4, height - 30).stroke({ width: 0.25, color: hexToNum(theme.paperBorder), alpha: 0.8 });
+    paper.moveTo(width - 110, height - 30).lineTo(width - 110, height - 4).stroke({ width: 0.25, color: hexToNum(theme.paperBorder), alpha: 0.8 });
+    // title block grid
+    for (let i = 1; i < 4; i++) {
+      paper
+        .moveTo(width - 110, height - 30 + i * 6.5)
+        .lineTo(width - 4, height - 30 + i * 6.5)
+        .stroke({ width: 0.18, color: hexToNum(theme.paperBorder), alpha: 0.5 });
+    }
+    this.baseRoot.addChild(paper);
+
+    // Subtle schematic grid
+    const grid = new Graphics();
+    const gridColor = hexToNum(theme.gridColor);
+    const minorStep = 10;
+    for (let x = 0; x <= width; x += minorStep) {
+      grid.moveTo(x, 0).lineTo(x, height);
+    }
+    for (let y = 0; y <= height; y += minorStep) {
+      grid.moveTo(0, y).lineTo(width, y);
+    }
+    grid.stroke({ width: 0.06, color: gridColor, alpha: 0.55 });
+    const major = new Graphics();
+    for (let x = 0; x <= width; x += 50) {
+      major.moveTo(x, 0).lineTo(x, height);
+    }
+    for (let y = 0; y <= height; y += 50) {
+      major.moveTo(0, y).lineTo(width, y);
+    }
+    major.stroke({ width: 0.09, color: hexToNum(theme.gridMajor), alpha: 0.7 });
+    this.baseRoot.addChild(grid);
+    this.baseRoot.addChild(major);
+
+    const content = new Graphics();
+    const texts = new Container();
+    this.baseRoot.addChild(content);
+    this.baseRoot.addChild(texts);
+
+    // Title block text
+    const tb = scene.titleBlock || {};
+    const tbStyle = { font: FONT_SANS, weight: '600' };
+    const tbTitle = makeText(tb.title || scene.sheetName || '', 2.6, theme.titleText, { ...tbStyle, ax: 0, ay: 0.5 });
+    tbTitle.position.set(width - 106, height - 27);
+    texts.addChild(tbTitle);
+    const tbMeta = `REV ${tb.rev || scene.sheetName}   ${tb.date || ''}   SHEET ${scene.page}`;
+    const tbMetaText = makeText(tbMeta, 1.8, theme.note, { ax: 0, ay: 0.5 });
+    tbMetaText.position.set(width - 106, height - 20);
+    texts.addChild(tbMetaText);
+    const tbCompany = makeText(tb.company || scene.file, 1.7, theme.note, { ax: 0, ay: 0.5 });
+    tbCompany.position.set(width - 106, height - 12.5);
+    texts.addChild(tbCompany);
+
+    // Polylines / schematic notes graphics
+    for (const pl of scene.polylines) {
+      if (!pl.points.length) continue;
+      const pts = pl.points;
+      if (pl.fill && pl.fill !== 'none') {
+        const flat = pts.flatMap((p) => [p[0], p[1]]);
+        content.poly(flat, true).fill({ color: hexToNum(theme.symbolFill), alpha: 0.7 });
+      }
+      content.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) content.lineTo(pts[i][0], pts[i][1]);
+      content.stroke({
+        width: Math.max(0.15, pl.width || 0.15),
+        color: hexToNum(theme.symbol),
+        alpha: 0.9,
+        cap: 'round',
+        join: 'round',
+      });
+    }
+
+    // Wires and buses
+    for (const wire of scene.wires) {
+      if (wire.points.length < 2) continue;
+      const isBus = wire.kind === 'bus';
+      const color = hexToNum(isBus ? theme.bus : theme.wire);
+      const width = wire.width > 0 ? wire.width : isBus ? 0.42 : 0.2;
+      content.moveTo(wire.points[0][0], wire.points[0][1]);
+      for (let i = 1; i < wire.points.length; i++) content.lineTo(wire.points[i][0], wire.points[i][1]);
+      content.stroke({ width, color, alpha: 1, cap: 'round', join: 'round' });
+    }
+
+    // Junctions
+    for (const j of scene.junctions) {
+      const r = j.diameter > 0 ? j.diameter / 2 : 0.48;
+      content.circle(j.x, j.y, r).fill({ color: hexToNum(theme.junction) });
+    }
+
+    // No-connects
+    for (const nc of scene.noConnects) {
+      const s = 0.65;
+      content.moveTo(nc.x - s, nc.y - s).lineTo(nc.x + s, nc.y + s).moveTo(nc.x + s, nc.y - s).lineTo(nc.x - s, nc.y + s);
+      content.stroke({ width: 0.22, color: hexToNum(theme.noConnect), cap: 'round' });
+    }
+
+    // Sheet blocks
+    for (const sheet of scene.sheets) {
+      const fill = hexToNum(theme.sheetFill);
+      const stroke = hexToNum(theme.sheet);
+      content.roundRect(sheet.x, sheet.y, sheet.w, sheet.h, 0.8).fill({ color: fill, alpha: 0.96 });
+      content
+        .roundRect(sheet.x, sheet.y, sheet.w, sheet.h, 0.8)
+        .stroke({ width: 0.28, color: stroke, alpha: 0.95 });
+      content.moveTo(sheet.x, sheet.y + 5.4).lineTo(sheet.x + sheet.w, sheet.y + 5.4).stroke({ width: 0.16, color: stroke, alpha: 0.45 });
+      const nameText = makeText(sheet.name, 1.8, theme.sheetText, { font: FONT_MONO, weight: '600', ax: 0, ay: 0.5 });
+      nameText.position.set(sheet.x + 1.3, sheet.y + 2.8);
+      texts.addChild(nameText);
+      const fileText = makeText(sheet.file, 1.1, theme.note, { ax: 0, ay: 0.5 });
+      fileText.position.set(sheet.x + 1.3, sheet.y + 4.6);
+      texts.addChild(fileText);
+      for (const pin of sheet.pins) {
+        content.circle(pin.x, pin.y, 0.38).fill({ color: stroke });
+        content.circle(pin.x, pin.y, 0.38).stroke({ width: 0.12, color: hexToNum(theme.paper), alpha: 0.8 });
+        const onRight = pin.x >= sheet.x + sheet.w / 2;
+        const pinText = makeText(pin.name, 1.05, theme.sheetText, {
+          ax: onRight ? 1 : 0,
+          ay: 0.5,
+          font: FONT_MONO,
+          weight: '500',
+        });
+        pinText.position.set(pin.x + (onRight ? -1.1 : 1.1), pin.y);
+        texts.addChild(pinText);
+      }
+    }
+
+    // Symbols
+    for (const sym of scene.symbols) {
+      const dim = sym.dnp ? 0.55 : 1;
+      // shapes
+      for (const sh of sym.shapes) {
+        if (sh.type === 'polyline' && sh.points && sh.points.length) {
+          const flat = sh.points.flatMap((p) => [p[0], p[1]]);
+          const fillType = sh.fill || 'none';
+          if (fillType !== 'none') {
+            const fillColor = fillType === 'background' ? theme.symbolFill : theme.symbol;
+            content.poly(flat, true).fill({ color: hexToNum(fillColor), alpha: fillType === 'background' ? 0.92 : 0.25 });
+          }
+          content.moveTo(sh.points[0][0], sh.points[0][1]);
+          for (let i = 1; i < sh.points.length; i++) content.lineTo(sh.points[i][0], sh.points[i][1]);
+          content.stroke({
+            width: Math.max(0.17, sh.width || 0.18),
+            color: hexToNum(theme.symbol),
+            alpha: dim,
+            cap: 'round',
+            join: 'round',
+          });
+        } else if (sh.type === 'circle' && sh.x != null && sh.y != null) {
+          if (sh.fill && sh.fill !== 'none') {
+            content.circle(sh.x, sh.y, sh.radius || 0.1).fill({ color: hexToNum(theme.symbolFill), alpha: 0.9 });
+          }
+          content.circle(sh.x, sh.y, sh.radius || 0.1).stroke({
+            width: Math.max(0.15, sh.width || 0.16),
+            color: hexToNum(theme.symbol),
+            alpha: dim,
+          });
+        } else if (sh.type === 'text' && sh.text && sh.x != null && sh.y != null) {
+          const { ax, ay } = textAnchor(sh.justify || '');
+          const t = makeText(sh.text, sh.fontSize || 1.27, theme.symbolField, {
+            ax,
+            ay,
+            rotation: normalizeTextRotation(sh.angle || 0),
+          });
+          t.position.set(sh.x, sh.y);
+          texts.addChild(t);
+        }
+      }
+
+      // pins
+      const pinFontSize = 0.85;
+      const showPinText = sym.pins.length >= 5 && !sym.power;
+      for (const pin of sym.pins) {
+        if (pin.hidden) continue;
+        content.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
+        content.stroke({ width: 0.16, color: hexToNum(theme.pin), alpha: dim, cap: 'round' });
+        if (pin.net == null) {
+          content.circle(pin.x, pin.y, 0.16).fill({ color: hexToNum(theme.pin), alpha: dim * 0.85 });
+        }
+        if (showPinText) {
+          const dx = pin.ex - pin.x;
+          const dy = pin.ey - pin.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const ux = dx / len;
+          const uy = dy / len;
+          if (pin.showName && pin.name) {
+            const tx = pin.ex + ux * 0.55;
+            const ty = pin.ey + uy * 0.55;
+            let ax = 0.5;
+            let ay = 0.5;
+            if (Math.abs(ux) > Math.abs(uy)) {
+              ax = ux > 0 ? 0 : 1;
+            } else {
+              ay = uy > 0 ? 0 : 1;
+              ax = 0.5;
+            }
+            const nt = makeText(pin.name, pinFontSize, theme.pinText, { font: FONT_MONO, weight: '400', ax, ay });
+            nt.position.set(tx, ty);
+            texts.addChild(nt);
+          }
+          if (pin.showNumber && pin.number) {
+            const mx = (pin.x + pin.ex) / 2 - uy * 0.35;
+            const my = (pin.y + pin.ey) / 2 + ux * 0.35;
+            const num = makeText(pin.number, 0.72, theme.pinText, { font: FONT_MONO, weight: '400', ax: 0.5, ay: 0.5 });
+            num.position.set(mx, my);
+            texts.addChild(num);
+          }
+        }
+      }
+
+      // Fields
+      for (const field of sym.fields) {
+        if (field.hidden || !field.value) continue;
+        if (field.name === 'Footprint' || field.name === 'Datasheet' || field.name === 'Description') continue;
+        const color =
+          field.name === 'Reference'
+            ? theme.ref || theme.text
+            : sym.power && field.name === 'Value'
+              ? theme.power
+              : field.name === 'Value'
+                ? theme.value || theme.symbolField
+                : theme.symbolField;
+        const { ax, ay } = textAnchor(field.justify || '');
+        const t = makeText(field.value, field.fontSize || 1.27, color, {
+          font: FONT_MONO,
+          weight: field.name === 'Reference' ? '600' : '400',
+          ax,
+          ay,
+          rotation: normalizeTextRotation(field.angle || 0),
+        });
+        t.position.set(field.x, field.y);
+        texts.addChild(t);
+      }
+
+      if (sym.dnp) {
+        const b = sym.bbox;
+        content
+          .moveTo(b.x, b.y)
+          .lineTo(b.x + b.w, b.y + b.h)
+          .moveTo(b.x + b.w, b.y)
+          .lineTo(b.x, b.y + b.h)
+          .stroke({ width: 0.32, color: hexToNum(this.lastState?.theme.selection || '#ff6b6b'), alpha: 0.85 });
+      }
+    }
+
+    // Labels
+    for (const label of scene.labels) {
+      if (label.hidden) continue;
+      const isGlobal = label.kind === 'global';
+      const isHier = label.kind === 'hierarchical';
+      const color = isGlobal ? theme.globalLabel : isHier ? theme.hierarchicalLabel : theme.label;
+      const rot = normalizeTextRotation(label.angle);
+      const { ax, ay } = textAnchor(label.justify || '');
+      const labelContainer = new Container();
+      labelContainer.position.set(label.x, label.y);
+      labelContainer.rotation = rot;
+      const t = makeText(label.text, label.fontSize || 1.27, color, {
+        font: FONT_MONO,
+        weight: isGlobal || isHier ? '600' : '500',
+        ax,
+        ay,
+      });
+      const w = Math.max(1.0, t.width) + 0.8;
+      const h = Math.max(1.0, t.height) + 0.35;
+      const bg = new Graphics();
+      if (isGlobal || isHier) {
+        const x0 = ax === 1 ? -w : ax === 0 ? 0 : -w / 2;
+        const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
+        bg.roundRect(x0, y0, w, h, 0.45).fill({
+          color: hexToNum(isGlobal ? theme.globalBg : theme.hierarchicalBg),
+          alpha: 1,
+        });
+        bg.roundRect(x0, y0, w, h, 0.45).stroke({
+          width: 0.14,
+          color: hexToNum(color),
+          alpha: 0.55,
+        });
+        labelContainer.addChild(bg);
+      }
+      labelContainer.addChild(t);
+      texts.addChild(labelContainer);
+      // Approximate hit box.
+      this.labelHitBoxes.push({
+        label,
+        cx: label.x,
+        cy: label.y,
+        w: w + 0.6,
+        h: h + 0.5,
+        rot,
+      });
+    }
+
+    // Schematic texts (notes)
+    for (const tx of scene.texts) {
+      if (tx.hidden || !tx.text) continue;
+      const { ax, ay } = textAnchor(tx.justify || '');
+      const t = makeText(tx.text, tx.fontSize || 1.27, theme.note, {
+        ax,
+        ay,
+        rotation: normalizeTextRotation(tx.angle || 0),
+      });
+      t.position.set(tx.x, tx.y);
+      texts.addChild(t);
+    }
+
+    this.applySchematicOverlay();
+  }
+
+  private applySchematicOverlay(): void {
+    if (!this.scene || this.scene.kind !== 'schematic' || !this.lastState) return;
+    const scene = this.scene;
+    const state = this.lastState;
+    const theme = state.theme;
+    this.clearRoot(this.overlayRoot);
+    const overlay = new Graphics();
+    this.overlayRoot.addChild(overlay);
+    const overlayTexts = new Container();
+    this.overlayRoot.addChild(overlayTexts);
+
+    const highlightMap = new Map<number, string>();
+    for (const h of state.highlighted) {
+      if (h.schId != null) highlightMap.set(h.schId, h.hex);
+    }
+    const hasHighlight = highlightMap.size > 0;
+    this.baseRoot.alpha = hasHighlight ? theme.dimAlpha : 1.0;
+
+    if (hasHighlight) {
+      const hl = (netId: number | null | undefined): string | null =>
+        netId != null ? highlightMap.get(netId) ?? null : null;
+
+      // Wires
+      for (const wire of scene.wires) {
+        const colorHex = hl(wire.net);
+        if (!colorHex || wire.points.length < 2) continue;
+        const color = hexToNum(colorHex);
+        const baseW = wire.width > 0 ? wire.width : 0.2;
+        overlay.moveTo(wire.points[0][0], wire.points[0][1]);
+        for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
+        overlay.stroke({ width: baseW + 0.65, color, alpha: 0.25, cap: 'round', join: 'round' });
+        overlay.moveTo(wire.points[0][0], wire.points[0][1]);
+        for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
+        overlay.stroke({ width: Math.max(0.25, baseW + 0.06), color, alpha: 1, cap: 'round', join: 'round' });
+      }
+
+      // Junctions
+      for (const j of scene.junctions) {
+        const colorHex = hl(j.net);
+        if (!colorHex) continue;
+        const color = hexToNum(colorHex);
+        const r = j.diameter > 0 ? j.diameter / 2 : 0.48;
+        overlay.circle(j.x, j.y, r + 0.16).fill({ color, alpha: 1 });
+        overlay.circle(j.x, j.y, r + 0.55).stroke({ width: 0.16, color, alpha: 0.45 });
+      }
+
+      // Labels
+      for (const label of scene.labels) {
+        if (label.hidden) continue;
+        const colorHex = hl(label.net);
+        if (!colorHex) continue;
+        const color = hexToNum(colorHex);
+        const rot = normalizeTextRotation(label.angle);
+        const { ax, ay } = textAnchor(label.justify || '');
+        const c = new Container();
+        c.position.set(label.x, label.y);
+        c.rotation = rot;
+        const t = makeText(label.text, label.fontSize || 1.27, colorHex, {
+          font: FONT_MONO,
+          weight: '700',
+          ax,
+          ay,
+        });
+        const w = Math.max(1.0, t.width) + 0.9;
+        const h = Math.max(1.0, t.height) + 0.45;
+        const x0 = ax === 1 ? -w : ax === 0 ? 0 : -w / 2;
+        const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
+        const bg = new Graphics();
+        bg.roundRect(x0, y0, w, h, 0.45).fill({ color, alpha: 0.2 });
+        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.22, color, alpha: 0.95 });
+        c.addChild(bg);
+        c.addChild(t);
+        overlayTexts.addChild(c);
+      }
+
+      // Symbol pins and sheet pins
+      for (const sym of scene.symbols) {
+        for (const pin of sym.pins) {
+          const colorHex = hl(pin.net);
+          if (!colorHex) continue;
+          const color = hexToNum(colorHex);
+          if (!pin.hidden) {
+            overlay.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
+            overlay.stroke({ width: 0.34, color, alpha: 1, cap: 'round' });
+          }
+          overlay.circle(pin.x, pin.y, 0.36).fill({ color, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.8).stroke({ width: 0.18, color, alpha: 0.5 });
+        }
+      }
+      for (const sheet of scene.sheets) {
+        for (const pin of sheet.pins) {
+          const colorHex = hl(pin.net);
+          if (!colorHex) continue;
+          const color = hexToNum(colorHex);
+          overlay.circle(pin.x, pin.y, 0.55).fill({ color, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 1.05).stroke({ width: 0.22, color, alpha: 0.6 });
+        }
+      }
+    }
+
+    // Selection outline around symbols matching selectedRef.
+    if (state.selectedRef) {
+      const color = hexToNum(theme.selection);
+      for (const sym of scene.symbols) {
+        if (!sym.ref || sym.ref !== state.selectedRef) continue;
+        const b = sym.bbox;
+        const pad = 0.8;
+        overlay
+          .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
+          .fill({ color, alpha: 0.07 });
+        overlay
+          .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
+          .stroke({ width: 0.34, color, alpha: 0.95 });
+      }
+    }
+  }
+
+  // --- PCB rendering -------------------------------------------------
+  private buildPcbBase(scene: PcbScene): void {
+    const theme = this.lastState?.theme;
+    const appearance = this.lastState?.pcbAppearance;
+    if (!theme || !appearance) return;
+    this.pcbLayerByTech.clear();
+    this.copperLayersTopDown = scene.layers
+      .filter((l) => l.group === 'copper')
+      .sort((a, b) => b.order - a.order)
+      .map((l) => l.technicalName);
+    for (const l of scene.layers) {
+      this.pcbLayerByTech.set(l.technicalName, { order: l.order, group: l.group, color: l.color, name: l.name });
+    }
+    // Pad lookup for footprint selection/bboxes and hit tests.
+    for (const pad of scene.pads) {
+      if (!pad.ref) continue;
+      const arr = this.padsByFootprint.get(pad.ref) || [];
+      arr.push(pad);
+      this.padsByFootprint.set(pad.ref, arr);
+    }
+    // Zone bounding boxes.
+    for (const z of scene.zones) {
+      let minx = Infinity;
+      let miny = Infinity;
+      let maxx = -Infinity;
+      let maxy = -Infinity;
+      for (const [x, y] of z.points) {
+        if (x < minx) minx = x;
+        if (y < miny) miny = y;
+        if (x > maxx) maxx = x;
+        if (y > maxy) maxy = y;
+      }
+      this.zoneBBoxes.set(z.id, [minx, miny, maxx, maxy]);
+    }
+    // Vias are drawn on their explicitly listed copper layers.
+    const copperSet = new Set(this.copperLayersTopDown);
+    for (const v of scene.vias) {
+      const names = v.layers.filter((n) => copperSet.has(n));
+      this.viaLayers.set(v.id, names.length ? names : ['F.Cu', 'B.Cu'].filter((n) => copperSet.has(n)));
+    }
+
+    // Board substrate fill.
+    const substrate = new Graphics();
+    const subColor = hexToNum(theme.substrate);
+    for (let i = 0; i < scene.boardOutline.length; i++) {
+      const loop = scene.boardOutline[i];
+      if (loop.length < 3) continue;
+      const flat = loop.flatMap((p) => [p[0], p[1]]);
+      substrate.poly(flat, true).fill({ color: subColor, alpha: 1 });
+      if (i === 0) {
+        substrate.poly(flat, true).stroke({ width: 0.16, color: hexToNum(theme.boardEdge), alpha: 0.45 });
+      }
+    }
+    this.baseRoot.addChild(substrate);
+
+    // Build layer containers lazily but create container shells in order.
+    for (const layer of scene.layers) {
+      const container = new Container();
+      const zones = new Graphics();
+      const tracks = new Graphics();
+      const vias = new Graphics();
+      const pads = new Graphics();
+      const graphics = new Graphics();
+      const texts = new Container();
+      const textGroups: Record<string, Container> = {
+        reference: new Container(),
+        value: new Container(),
+        footprint: new Container(),
+        other: new Container(),
+        hidden: new Container(),
+      };
+      for (const g of Object.values(textGroups)) texts.addChild(g);
+      container.addChild(zones, tracks, vias, pads, graphics, texts);
+      container.visible = false;
+      this.baseRoot.addChild(container);
+      this.layerNodes.set(layer.technicalName, {
+        container,
+        zones,
+        tracks,
+        vias,
+        pads,
+        graphics,
+        texts,
+        textGroups,
+        builtColor: '',
+        builtZoneMode: '',
+        builtFilters: '',
+        builtTexts: false,
+      });
+    }
+    this.applyPcbAppearance(scene, appearance, theme);
+  }
+
+  private layerOrderFor(tech: string, activeSide: 'top' | 'bottom'): number {
+    const info = this.pcbLayerByTech.get(tech);
+    const base = info?.order ?? 80;
+    if (activeSide === 'top') return base;
+    // Bottom view: swap copper order and mirror technical layer stacking.
+    if (tech === 'F.Cu') return 10;
+    if (tech === 'B.Cu') return 60;
+    if (tech.startsWith('In') && tech.endsWith('.Cu')) return 68 - base;
+    if (tech.startsWith('B.')) {
+      const counterpart = 'F.' + tech.slice(2);
+      return this.pcbLayerByTech.get(counterpart)?.order ?? base + 50;
+    }
+    if (tech.startsWith('F.')) {
+      const counterpart = 'B.' + tech.slice(2);
+      return this.pcbLayerByTech.get(counterpart)?.order ?? base - 50;
+    }
+    if (tech === 'Edge.Cuts') return 100;
+    return base;
+  }
+
+  private applyPcbAppearance(scene: PcbScene, appearance: PcbAppearance, theme: CanvasPalette): void {
+    this.pcbAppearance = appearance;
+    const activeSide = appearance.activeSide;
+    const layerSig = scene.layers.map((l) => l.technicalName + ':' + this.layerOrderFor(l.technicalName, activeSide)).join('|');
+    if (layerSig !== this.builtLayerOrderSig) {
+      this.builtLayerOrderSig = layerSig;
+      // Reorder children by computed order.
+      const ordered = [...scene.layers].sort(
+        (a, b) => this.layerOrderFor(a.technicalName, activeSide) - this.layerOrderFor(b.technicalName, activeSide),
+      );
+      for (const l of ordered) {
+        const node = this.layerNodes.get(l.technicalName);
+        if (node) this.baseRoot.addChild(node.container);
+      }
+    }
+    const filterSig = JSON.stringify(appearance.filters);
+    const filtersChanged = filterSig !== this.textFilterSig;
+    this.textFilterSig = filterSig;
+
+    for (const layer of scene.layers) {
+      const tech = layer.technicalName;
+      const node = this.layerNodes.get(tech);
+      if (!node) continue;
+      const ls = appearance.layerStates[tech] ?? { visible: layer.visible, color: layer.color, opacity: layer.opacity };
+      const isVisible = ls.visible;
+      node.container.visible = isVisible;
+      if (!isVisible) continue;
+      const opposite = (activeSide === 'top' && tech.startsWith('B.')) || (activeSide === 'bottom' && tech.startsWith('F.'));
+      const hcMul = appearance.highContrast && opposite ? 0.28 : 1;
+      node.container.alpha = clamp(ls.opacity, 0, 1) * hcMul;
+      node.zones.visible = appearance.zoneMode !== 'hidden';
+      node.zones.alpha = appearance.zoneMode === 'outline' ? Math.max(0.65, appearance.objectOpacity.zones) : appearance.objectOpacity.zones;
+      node.tracks.alpha = appearance.objectOpacity.tracks;
+      node.vias.alpha = appearance.objectOpacity.vias;
+      node.pads.alpha = appearance.objectOpacity.pads;
+      node.graphics.alpha = 1;
+
+      const filtersKey = filterSig;
+      const geometryChanged =
+        node.builtColor !== ls.color || node.builtZoneMode !== appearance.zoneMode;
+      if (geometryChanged) {
+        this.buildPcbLayerGeometry(scene, layer.technicalName, ls, appearance, theme, node);
+        node.builtColor = ls.color;
+        node.builtZoneMode = appearance.zoneMode;
+      }
+      if (!node.builtTexts || node.builtFilters !== filtersKey || geometryChanged) {
+        this.buildPcbLayerTexts(scene, layer.technicalName, ls, appearance, theme, node);
+        node.builtTexts = true;
+        node.builtFilters = filtersKey;
+      }
+      // Apply text filters.
+      node.textGroups.reference.visible = appearance.filters.references;
+      node.textGroups.value.visible = appearance.filters.values;
+      node.textGroups.footprint.visible = appearance.filters.footprintText;
+      node.textGroups.other.visible = true;
+      node.textGroups.hidden.visible = appearance.filters.hiddenText;
+    }
+    this.applyPcbOverlay();
+  }
+
+  private buildPcbLayerGeometry(
+    scene: PcbScene,
+    tech: string,
+    ls: LayerState,
+    appearance: PcbAppearance,
+    theme: CanvasPalette,
+    node: any,
+  ): void {
+    const color = hexToNum(ls.color);
+    const zonesG: Graphics = node.zones;
+    const tracksG: Graphics = node.tracks;
+    const viasG: Graphics = node.vias;
+    const padsG: Graphics = node.pads;
+    const graphicsG: Graphics = node.graphics;
+    zonesG.clear();
+    tracksG.clear();
+    viasG.clear();
+    padsG.clear();
+    graphicsG.clear();
+    const colorNum = color;
+
+    // Zones (filled or outline).
+    if (appearance.zoneMode !== 'hidden') {
+      for (const z of scene.zones) {
+        if (z.layer !== tech) continue;
+        if (z.points.length < 3) continue;
+        const flat = z.points.flatMap((p) => [p[0], p[1]]);
+        if (appearance.zoneMode === 'outline') {
+          zonesG.poly(flat, true).stroke({ width: 0.14, color: colorNum, alpha: 1 });
+        } else {
+          zonesG.poly(flat, true).fill({ color: colorNum, alpha: 1 });
+        }
+      }
+    }
+
+    // Tracks grouped by width for batching.
+    const groups = new Map<string, { width: number; items: (typeof scene.tracks)[number][] }>();
+    for (const tr of scene.tracks) {
+      if (tr.layer !== tech) continue;
+      if (tr.net == null && tr.width <= 0) continue;
+      const key = tr.width.toFixed(3);
+      let g = groups.get(key);
+      if (!g) {
+        g = { width: Math.max(0.05, tr.width), items: [] };
+        groups.set(key, g);
+      }
+      g.items.push(tr);
+    }
+    for (const g of groups.values()) {
+      for (const tr of g.items) {
+        tracksG.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
+      }
+      tracksG.stroke({ width: g.width, color: colorNum, alpha: 1, cap: 'round', join: 'round' });
+    }
+    for (const arc of scene.arcs) {
+      if (arc.layer !== tech || arc.points.length < 2) continue;
+      tracksG.moveTo(arc.points[0][0], arc.points[0][1]);
+      for (let i = 1; i < arc.points.length; i++) tracksG.lineTo(arc.points[i][0], arc.points[i][1]);
+      tracksG.stroke({ width: Math.max(0.05, arc.width), color: colorNum, alpha: 1, cap: 'round', join: 'round' });
+    }
+
+    // Vias that span this layer.
+    const holeColor = hexToNum(theme.canvasBg);
+    for (const v of scene.vias) {
+      const vlayers = this.viaLayers.get(v.id) || [];
+      if (!vlayers.includes(tech)) continue;
+      const r = v.size / 2;
+      const dr = Math.max(0.03, v.drill / 2);
+      viasG.circle(v.x, v.y, r).fill({ color: colorNum, alpha: 1 });
+      if (dr > 0.02) viasG.circle(v.x, v.y, dr).fill({ color: holeColor, alpha: 1 });
+    }
+
+    // Pads on this layer.
+    for (const pad of scene.pads) {
+      if (!pad.layers.includes(tech)) continue;
+      const shape = pad.shape;
+      if (shape === 'circle') {
+        const r = Math.max(pad.w, pad.h) / 2;
+        padsG.circle(pad.x, pad.y, r).fill({ color: colorNum, alpha: 1 });
+        if (pad.drill) {
+          padsG.circle(pad.x, pad.y, Math.min(pad.drill.w, pad.drill.h) / 2).fill({ color: holeColor, alpha: 1 });
+        }
+      } else {
+        let local: number[][];
+        if (shape === 'oval') {
+          const r = Math.min(pad.w, pad.h) / 2;
+          local = padLocalPoints(pad.w, pad.h, r);
+        } else if (shape === 'roundrect') {
+          local = padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) * (pad.roundrectRatio || 0.25));
+        } else {
+          local = padLocalPoints(pad.w, pad.h, 0);
+        }
+        const pts = transformPoints(local, pad.x, pad.y, pad.angle);
+        padsG.poly(pts, true).fill({ color: colorNum, alpha: 1 });
+        if (pad.drill) {
+          const r = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
+          if (pad.drill.oval) {
+            const localDrill = padLocalPoints(pad.drill.w, pad.drill.h, Math.min(pad.drill.w, pad.drill.h) / 2);
+            const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
+            padsG.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
+          } else {
+            padsG.circle(pad.x, pad.y, r).fill({ color: holeColor, alpha: 1 });
+          }
+        }
+      }
+    }
+
+    // Graphics, footprint lines and silkscreen shapes, batched by width.
+    const graphicStrokeGroups = new Map<string, { width: number; items: typeof scene.graphics }>();
+    for (const gr of scene.graphics) {
+      if (gr.layer !== tech || gr.points.length < 2) continue;
+      const flat = gr.points.flatMap((p) => [p[0], p[1]]);
+      if (gr.fill) {
+        graphicsG.poly(flat, true).fill({ color: colorNum, alpha: 1 });
+      }
+      if (gr.width > 0 || !gr.fill) {
+        const width = Math.max(0.06, gr.width || 0.12);
+        const key = width.toFixed(3);
+        let group = graphicStrokeGroups.get(key);
+        if (!group) {
+          group = { width, items: [] };
+          graphicStrokeGroups.set(key, group);
+        }
+        group.items.push(gr);
+      }
+    }
+    for (const group of graphicStrokeGroups.values()) {
+      for (const gr of group.items) {
+        graphicsG.moveTo(gr.points[0][0], gr.points[0][1]);
+        for (let i = 1; i < gr.points.length; i++) graphicsG.lineTo(gr.points[i][0], gr.points[i][1]);
+      }
+      graphicsG.stroke({
+        width: group.width,
+        color: colorNum,
+        alpha: 1,
+        cap: 'round',
+        join: 'round',
+      });
+    }
+    // Edge.Cuts thickness boost.
+    if (tech === 'Edge.Cuts' && scene.boardOutline.length) {
+      for (const loop of scene.boardOutline) {
+        const flat = loop.flatMap((p) => [p[0], p[1]]);
+        graphicsG.poly(flat, true).stroke({ width: 0.25, color: hexToNum(theme.boardEdge), alpha: 1 });
+      }
+    }
+  }
+
+  private buildPcbLayerTexts(
+    scene: PcbScene,
+    tech: string,
+    ls: LayerState,
+    appearance: PcbAppearance,
+    theme: CanvasPalette,
+    node: any,
+  ): void {
+    for (const group of Object.values(node.textGroups) as Container[]) {
+      const children = [...group.children];
+      group.removeChildren();
+      for (const c of children) {
+        try {
+          c.destroy();
+        } catch {}
+      }
+    }
+    const colorHex = ls.color;
+    const allow: Record<string, boolean> = {
+      reference: appearance.filters.references,
+      value: appearance.filters.values,
+      footprint: appearance.filters.footprintText,
+      other: true,
+      hidden: appearance.filters.hiddenText,
+    };
+    for (const tx of scene.texts) {
+      if (tx.layer !== tech || !tx.text) continue;
+      let groupKey = 'other';
+      if (tx.isReference || tx.field === 'Reference') groupKey = 'reference';
+      else if (tx.isValue || tx.field === 'Value') groupKey = 'value';
+      else if (tx.footprint) groupKey = 'footprint';
+      if (tx.hidden) groupKey = 'hidden';
+      if (!allow[groupKey]) continue;
+      const group: Container = node.textGroups[groupKey];
+      const { ax, ay } = textAnchor(tx.justify || '');
+      const text = makeText(tx.text, tx.fontSize || 0.8, colorHex, {
+        font: FONT_SANS,
+        weight: groupKey === 'reference' ? '600' : '400',
+        ax,
+        ay,
+        rotation: normalizeTextRotation(tx.angle || 0),
+      });
+      text.position.set(tx.x, tx.y);
+      group.addChild(text);
+    }
+  }
+
+  private applyPcbOverlay(): void {
+    if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) return;
+    const scene = this.scene;
+    const state = this.lastState;
+    const theme = state.theme;
+    this.clearRoot(this.overlayRoot);
+    const overlay = new Graphics();
+    this.overlayRoot.addChild(overlay);
+    const highlightMap = new Map<number, string>();
+    for (const h of state.highlighted) {
+      if (h.pcbId != null) highlightMap.set(h.pcbId, h.hex);
+    }
+    const hasHighlight = highlightMap.size > 0;
+    this.baseRoot.alpha = hasHighlight ? theme.dimAlpha : 1.0;
+
+    if (hasHighlight) {
+      const hl = (netId: number | null | undefined): string | null =>
+        netId != null ? highlightMap.get(netId) ?? null : null;
+      const visibleLayers = new Set<string>();
+      for (const l of scene.layers) {
+        const st = state.pcbAppearance?.layerStates[l.technicalName];
+        if (st ? st.visible : l.visible) visibleLayers.add(l.technicalName);
+      }
+      // Zones
+      for (const z of scene.zones) {
+        const colorHex = hl(z.net);
+        if (!colorHex || !visibleLayers.has(z.layer) || z.points.length < 3) continue;
+        const color = hexToNum(colorHex);
+        const flat = z.points.flatMap((p) => [p[0], p[1]]);
+        overlay.poly(flat, true).fill({ color, alpha: 0.2 });
+        overlay.poly(flat, true).stroke({ width: 0.16, color, alpha: 0.8 });
+      }
+      // Tracks
+      for (const tr of scene.tracks) {
+        const colorHex = hl(tr.net);
+        if (!colorHex || !visibleLayers.has(tr.layer)) continue;
+        const color = hexToNum(colorHex);
+        overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
+        overlay.stroke({ width: Math.max(0.25, tr.width) + 0.65, color, alpha: 0.25, cap: 'round' });
+        overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
+        overlay.stroke({ width: Math.max(0.25, tr.width + 0.1), color, alpha: 1, cap: 'round' });
+      }
+      for (const arc of scene.arcs) {
+        const colorHex = hl(arc.net);
+        if (!colorHex || !visibleLayers.has(arc.layer) || arc.points.length < 2) continue;
+        const color = hexToNum(colorHex);
+        overlay.moveTo(arc.points[0][0], arc.points[0][1]);
+        for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
+        overlay.stroke({ width: Math.max(0.25, arc.width) + 0.6, color, alpha: 0.25, cap: 'round' });
+        overlay.moveTo(arc.points[0][0], arc.points[0][1]);
+        for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
+        overlay.stroke({ width: Math.max(0.25, arc.width + 0.1), color, alpha: 1, cap: 'round' });
+      }
+      // Vias
+      for (const v of scene.vias) {
+        const colorHex = hl(v.net);
+        if (!colorHex) continue;
+        const color = hexToNum(colorHex);
+        overlay.circle(v.x, v.y, v.size / 2 + 0.12).fill({ color, alpha: 0.95 });
+        overlay.circle(v.x, v.y, v.size / 2 + 0.5).stroke({ width: 0.18, color, alpha: 0.5 });
+      }
+      // Pads
+      for (const pad of scene.pads) {
+        const colorHex = hl(pad.net);
+        if (!colorHex) continue;
+        // Only if at least one of the pad's layers is visible.
+        if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+        const color = hexToNum(colorHex);
+        if (pad.shape === 'circle') {
+          const r = Math.max(pad.w, pad.h) / 2;
+          overlay.circle(pad.x, pad.y, r + 0.05).fill({ color, alpha: 0.55 });
+          overlay.circle(pad.x, pad.y, r + 0.18).stroke({ width: 0.18, color, alpha: 0.95 });
+        } else {
+          const local =
+            pad.shape === 'oval'
+              ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
+              : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
+          const pts = transformPoints(local, pad.x, pad.y, pad.angle);
+          overlay.poly(pts, true).fill({ color, alpha: 0.5 });
+          overlay.poly(pts, true).stroke({ width: 0.18, color, alpha: 0.95 });
+        }
+      }
+    }
+
+    // Selected footprint outline.
+    if (state.selectedRef) {
+      const color = hexToNum(theme.selection);
+      const pads = this.padsByFootprint.get(state.selectedRef) || [];
+      let minx = Infinity;
+      let miny = Infinity;
+      let maxx = -Infinity;
+      let maxy = -Infinity;
+      if (pads.length) {
+        for (const p of pads) {
+          const r = Math.max(p.w, p.h) / 2 + 0.2;
+          minx = Math.min(minx, p.x - r);
+          miny = Math.min(miny, p.y - r);
+          maxx = Math.max(maxx, p.x + r);
+          maxy = Math.max(maxy, p.y + r);
+        }
+      } else {
+        const fp = scene.footprints.find((f) => f.ref === state.selectedRef);
+        if (fp) {
+          minx = fp.x - 2;
+          miny = fp.y - 2;
+          maxx = fp.x + 2;
+          maxy = fp.y + 2;
+        }
+      }
+      if (minx !== Infinity) {
+        const pad = 0.7;
+        overlay
+          .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.8)
+          .fill({ color, alpha: 0.06 });
+        overlay
+          .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.8)
+          .stroke({ width: 0.3, color, alpha: 0.95 });
+      }
+    }
+  }
+
+  private applyStateToScene(state: ViewportState): void {
+    if (!this.scene) return;
+    if (this.scene.kind === 'schematic') {
+      // Some cached label positions were for old scene; rebuild overlay only.
+      this.applySchematicOverlay();
+    } else {
+      const theme = state.theme;
+      this.applyPcbAppearance(this.scene, state.pcbAppearance!, theme);
+    }
+  }
+
+  // --- hit testing ----------------------------------------------------
+  private hitTest(wx: number, wy: number, includeZones: boolean): HitResult | null {
+    if (!this.scene) return null;
+    const tol = clamp(8 / this.camera.scale, 0.12, 2.2);
+    if (this.scene.kind === 'schematic') return this.hitTestSchematic(this.scene, wx, wy, tol);
+    return this.hitTestPcb(this.scene, wx, wy, tol, includeZones);
+  }
+
+  private hitTestSchematic(scene: SchematicScene, x: number, y: number, tol: number): HitResult | null {
+    // Labels first (text pills).
+    for (const box of this.labelHitBoxes) {
+      const dx = x - box.cx;
+      const dy = y - box.cy;
+      const c = Math.cos(-box.rot);
+      const s = Math.sin(-box.rot);
+      const lx = dx * c - dy * s;
+      const ly = dx * s + dy * c;
+      // Box is positioned relative to anchor; approximate centered around anchor for hit testing.
+      if (Math.abs(lx) <= box.w / 2 + 0.25 && Math.abs(ly) <= box.h / 2 + 0.25) {
+        const l = box.label;
+        return { kind: 'label', netId: l.net, netName: l.netName, label: l.text, item: l };
+      }
+      // Also test at exact anchor to cover non-centered justify.
+      if (Math.hypot(x - box.cx, y - box.cy) <= tol * 0.8) {
+        const l = box.label;
+        return { kind: 'label', netId: l.net, netName: l.netName, label: l.text, item: l };
+      }
+    }
+    // Sheet pins.
+    for (const sheet of scene.sheets) {
+      for (const pin of sheet.pins) {
+        if (Math.hypot(x - pin.x, y - pin.y) <= Math.max(0.9, tol)) {
+          return {
+            kind: 'sheetpin',
+            netId: pin.net,
+            netName: pin.netName,
+            target: sheet.target,
+            sheet,
+            label: pin.name,
+            item: pin,
+          };
+        }
+      }
+    }
+    // Symbol pins.
+    for (const sym of scene.symbols) {
+      for (const pin of sym.pins) {
+        if (pin.hidden) continue;
+        const d = distPointSegment(x, y, pin.x, pin.y, pin.ex, pin.ey);
+        if (d <= Math.max(0.32, tol) || Math.hypot(x - pin.x, y - pin.y) <= Math.max(0.45, tol)) {
+          return {
+            kind: 'pin',
+            netId: pin.net,
+            netName: pin.netName,
+            ref: sym.ref,
+            symbol: sym,
+            label: `${sym.ref}.${pin.number}${pin.name ? ' ' + pin.name : ''}${pin.netName ? ' · ' + pin.netName : ''}`,
+            item: pin,
+          };
+        }
+      }
+    }
+    // Junctions.
+    for (const j of scene.junctions) {
+      const r = (j.diameter > 0 ? j.diameter / 2 : 0.48) + tol * 0.5;
+      if (Math.hypot(x - j.x, y - j.y) <= r) {
+        return { kind: 'junction', netId: j.net, netName: j.netName, item: j };
+      }
+    }
+    // Wires and buses.
+    for (const wire of scene.wires) {
+      if (wire.points.length < 2) continue;
+      const w = (wire.width > 0 ? wire.width : 0.2) / 2 + tol;
+      for (let i = 0; i < wire.points.length - 1; i++) {
+        const a = wire.points[i];
+        const b = wire.points[i + 1];
+        if (distPointSegment(x, y, a[0], a[1], b[0], b[1]) <= w) {
+          return {
+            kind: wire.kind,
+            netId: wire.net,
+            netName: wire.netName,
+            item: wire,
+            label: wire.netName || wire.kind,
+          };
+        }
+      }
+    }
+    // Symbols (body / fields).
+    for (let i = scene.symbols.length - 1; i >= 0; i--) {
+      if (this.pointInSchematicSymbol(scene.symbols[i], x, y, 0.3)) {
+        const sym = scene.symbols[i];
+        return { kind: 'symbol', symbol: sym, ref: sym.ref, netId: sym.net, netName: sym.netName, label: sym.ref };
+      }
+    }
+    // Texts with footprint ref? none in schematic.
+    // Sheets.
+    for (let i = scene.sheets.length - 1; i >= 0; i--) {
+      const sh = scene.sheets[i];
+      if (x >= sh.x && x <= sh.x + sh.w && y >= sh.y && y <= sh.y + sh.h) {
+        return { kind: 'sheet', target: sh.target, sheet: sh, label: sh.name, item: sh };
+      }
+    }
+    return null;
+  }
+
+  private pointInSchematicSymbol(sym: SchematicSymbol, x: number, y: number, margin = 0): boolean {
+    const b = sym.bbox;
+    if (x >= b.x - margin && x <= b.x + b.w + margin && y >= b.y - margin && y <= b.y + b.h + margin) {
+      // Test against shape geometry for tighter hits, or fallback bbox if no shapes.
+      if (!sym.shapes.length) return true;
+      // Allow bbox clicks for convenience (fields/pins make the bbox meaningful).
+      return true;
+    }
+    return false;
+  }
+
+  private padHit(pad: PcbPad, x: number, y: number, tol: number): boolean {
+    if (pad.shape === 'circle') {
+      const r = Math.max(pad.w, pad.h) / 2 + tol;
+      return Math.hypot(x - pad.x, y - pad.y) <= r;
+    }
+    const rad = (-pad.angle * Math.PI) / 180;
+    const dx = x - pad.x;
+    const dy = y - pad.y;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    // Inverse of transformPoints rotation.
+    const lx = dx * c - dy * s;
+    const ly = dx * s + dy * c;
+    const hw = pad.w / 2 + tol;
+    const hh = pad.h / 2 + tol;
+    return Math.abs(lx) <= hw && Math.abs(ly) <= hh;
+  }
+
+  private layerVisible(tech: string): boolean {
+    const appearance = this.pcbAppearance;
+    if (!appearance) return true;
+    const ls = appearance.layerStates[tech];
+    return ls ? ls.visible : true;
+  }
+
+  private hitTestPcb(scene: PcbScene, x: number, y: number, tol: number, includeZones: boolean): HitResult | null {
+    // Pads first (topmost feel; iterate reverse).
+    for (let i = scene.pads.length - 1; i >= 0; i--) {
+      const pad = scene.pads[i];
+      if (!pad.layers.some((l) => this.layerVisible(l))) continue;
+      if (this.padHit(pad, x, y, tol)) {
+        return {
+          kind: 'pad',
+          netId: pad.net,
+          netName: pad.netName,
+          ref: pad.ref,
+          layer: pad.layers.find((l) => l.endsWith('.Cu')) || pad.layers[0],
+          label: `${pad.ref}.${pad.number}${pad.netName ? ' · ' + pad.netName : ''}`,
+          item: pad,
+        };
+      }
+    }
+    // Vias.
+    for (const v of scene.vias) {
+      const vlayers = this.viaLayers.get(v.id) || [];
+      if (!vlayers.some((l) => this.layerVisible(l))) continue;
+      if (Math.hypot(x - v.x, y - v.y) <= v.size / 2 + tol) {
+        return {
+          kind: 'via',
+          netId: v.net,
+          netName: v.netName,
+          layer: vlayers[0],
+          label: `Via${v.netName ? ' · ' + v.netName : ''}`,
+          item: v,
+        };
+      }
+    }
+    // Pads again? already done. Tracks and arcs.
+    for (const tr of scene.tracks) {
+      if (!this.layerVisible(tr.layer)) continue;
+      if (distPointSegment(x, y, tr.start[0], tr.start[1], tr.end[0], tr.end[1]) <= tr.width / 2 + tol) {
+        return {
+          kind: 'track',
+          netId: tr.net,
+          netName: tr.netName,
+          layer: tr.layer,
+          label: `Track${tr.netName ? ' · ' + tr.netName : ''}`,
+          item: tr,
+        };
+      }
+    }
+    for (const arc of scene.arcs) {
+      if (!this.layerVisible(arc.layer) || arc.points.length < 2) continue;
+      for (let i = 0; i < arc.points.length - 1; i++) {
+        const a = arc.points[i];
+        const b = arc.points[i + 1];
+        if (distPointSegment(x, y, a[0], a[1], b[0], b[1]) <= arc.width / 2 + tol) {
+          return {
+            kind: 'arc',
+            netId: arc.net,
+            netName: arc.netName,
+            layer: arc.layer,
+            label: `Arc${arc.netName ? ' · ' + arc.netName : ''}`,
+            item: arc,
+          };
+        }
+      }
+    }
+    // Texts (for selecting footprints by their reference text).
+    const filters = this.pcbAppearance?.filters;
+    for (let i = scene.texts.length - 1; i >= 0; i--) {
+      const tx = scene.texts[i];
+      if (!this.layerVisible(tx.layer)) continue;
+      if (tx.hidden && !filters?.hiddenText) continue;
+      if ((tx.isReference || tx.field === 'Reference') && !filters?.references) continue;
+      if ((tx.isValue || tx.field === 'Value') && !filters?.values) continue;
+      if (tx.footprint && tx.field !== 'Reference' && tx.field !== 'Value' && !filters?.footprintText) continue;
+      const h = (tx.fontSize || 0.8) * 0.75 + tol;
+      const w = Math.max(0.8, tx.text.length * (tx.fontSize || 0.8) * 0.55) + tol;
+      const rad = normalizeTextRotation(tx.angle || 0);
+      const dx = x - tx.x;
+      const dy = y - tx.y;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const lx = dx * c - dy * s;
+      const ly = dx * s + dy * c;
+      if (Math.abs(lx) <= w && Math.abs(ly) <= h) {
+        return { kind: 'text', ref: tx.ref, layer: tx.layer, label: tx.text, item: tx };
+      }
+    }
+    if (includeZones) {
+      for (let i = scene.zones.length - 1; i >= 0; i--) {
+        const z = scene.zones[i];
+        if (!this.layerVisible(z.layer)) continue;
+        const bb = this.zoneBBoxes.get(z.id);
+        if (!bb) continue;
+        if (x < bb[0] - tol || x > bb[2] + tol || y < bb[1] - tol || y > bb[3] + tol) continue;
+        if (z.points.length >= 3 && pointInPolygon(x, y, z.points)) {
+          return {
+            kind: 'zone',
+            netId: z.net,
+            netName: z.netName,
+            layer: z.layer,
+            label: `Zone${z.netName ? ' · ' + z.netName : ''}`,
+            item: z,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  // --- fit helpers ----------------------------------------------------
+  fitToRef(ref: string): void {
+    if (!this.scene || !ref) return;
+    let minx = Infinity;
+    let miny = Infinity;
+    let maxx = -Infinity;
+    let maxy = -Infinity;
+    const add = (x: number, y: number) => {
+      if (x < minx) minx = x;
+      if (y < miny) miny = y;
+      if (x > maxx) maxx = x;
+      if (y > maxy) maxy = y;
+    };
+    if (this.scene.kind === 'schematic') {
+      for (const sym of this.scene.symbols) {
+        if (sym.ref === ref) {
+          add(sym.bbox.x, sym.bbox.y);
+          add(sym.bbox.x + sym.bbox.w, sym.bbox.y + sym.bbox.h);
+        }
+      }
+    } else {
+      const pads = this.padsByFootprint.get(ref) || [];
+      for (const p of pads) {
+        const r = Math.max(p.w, p.h) / 2 + 1.5;
+        add(p.x - r, p.y - r);
+        add(p.x + r, p.y + r);
+      }
+      if (minx === Infinity) {
+        const fp = this.scene.footprints.find((f) => f.ref === ref);
+        if (fp) {
+          add(fp.x - 3, fp.y - 3);
+          add(fp.x + 3, fp.y + 3);
+        }
+      }
+    }
+    if (minx === Infinity) return;
+    this.camera.fit({ x: minx, y: miny, w: Math.max(4, maxx - minx), h: Math.max(4, maxy - miny) }, this.width, this.height, 70);
+    cameraCache.set(this.sceneKey, this.camera.clone());
+    this.applyCamera();
+  }
+
+  fitToNetIds(netIds: Set<number>): void {
+    if (!this.scene || !netIds.size) {
+      this.fitScene();
+      return;
+    }
+    let minx = Infinity;
+    let miny = Infinity;
+    let maxx = -Infinity;
+    let maxy = -Infinity;
+    const add = (x: number, y: number) => {
+      if (x < minx) minx = x;
+      if (y < miny) miny = y;
+      if (x > maxx) maxx = x;
+      if (y > maxy) maxy = y;
+    };
+    if (this.scene.kind === 'schematic') {
+      const sc = this.scene;
+      for (const w of sc.wires) {
+        if (w.net != null && netIds.has(w.net)) for (const p of w.points) add(p[0], p[1]);
+      }
+      for (const l of sc.labels) {
+        if (l.net != null && netIds.has(l.net)) {
+          add(l.x, l.y);
+        }
+      }
+      for (const sym of sc.symbols) {
+        for (const p of sym.pins) {
+          if (p.net != null && netIds.has(p.net)) {
+            add(p.x, p.y);
+            add(sym.x, sym.y);
+          }
+        }
+      }
+      for (const sh of sc.sheets) {
+        for (const p of sh.pins) {
+          if (p.net != null && netIds.has(p.net)) add(p.x, p.y);
+        }
+      }
+    } else {
+      const sc = this.scene;
+      for (const t of sc.tracks) {
+        if (t.net != null && netIds.has(t.net)) {
+          add(t.start[0], t.start[1]);
+          add(t.end[0], t.end[1]);
+        }
+      }
+      for (const a of sc.arcs) {
+        if (a.net != null && netIds.has(a.net)) for (const p of a.points) add(p[0], p[1]);
+      }
+      for (const v of sc.vias) {
+        if (v.net != null && netIds.has(v.net)) add(v.x, v.y);
+      }
+      for (const p of sc.pads) {
+        if (p.net != null && netIds.has(p.net)) {
+          add(p.x - p.w / 2, p.y - p.h / 2);
+          add(p.x + p.w / 2, p.y + p.h / 2);
+        }
+      }
+    }
+    if (minx === Infinity) {
+      this.fitScene();
+      return;
+    }
+    const w = Math.max(4, maxx - minx);
+    const h = Math.max(4, maxy - miny);
+    this.camera.fit(
+      { x: minx - 2, y: miny - 2, w: w + 4, h: h + 4 },
+      this.width,
+      this.height,
+      68,
+    );
+    cameraCache.set(this.sceneKey, this.camera.clone());
+    this.applyCamera();
+  }
+}
+
+const F_CU_FALLBACK = 'F.Cu';

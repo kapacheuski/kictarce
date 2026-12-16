@@ -1,0 +1,543 @@
+export interface SheetInfo {
+  id: string;
+  name: string;
+  file: string;
+  page: string;
+  parent: string | null;
+  path: string[];
+  children: string[];
+  root: boolean;
+  netIds: number[];
+}
+
+export interface ProjectDetail {
+  id: string;
+  title: string;
+  revision: string;
+  rev?: string;
+  kind: string;
+  rootSch: string;
+  board: string | null;
+  sheets: SheetInfo[];
+  fileHashes: Record<string, string>;
+  counts: { sheets: number; nets: number };
+  directory?: string;
+  boardStats?: {
+    layers: number;
+    footprints: number;
+    pads: number;
+    tracks: number;
+    zones: number;
+    nets: number;
+  } | null;
+  hasBoard?: boolean;
+  error?: string;
+}
+
+export interface ProjectListResponse {
+  projects: ProjectDetail[];
+}
+
+export interface NetInfo {
+  id: number;
+  name: string;
+  kind?: string;
+  class?: string;
+  color?: string | null;
+  classColor?: string | null;
+  trackWidth?: number | null;
+  pinCount?: number;
+  trackCount?: number;
+  viaCount?: number;
+  length?: number;
+  layers?: string[];
+}
+
+export interface SymbolShape {
+  type: 'polyline' | 'circle' | 'text';
+  points?: number[][];
+  width?: number;
+  fill?: string;
+  strokeType?: string;
+  x?: number;
+  y?: number;
+  radius?: number;
+  text?: string;
+  angle?: number;
+  fontSize?: number;
+  justify?: string;
+}
+
+export interface SymbolField {
+  name: string;
+  value: string;
+  x: number;
+  y: number;
+  angle: number;
+  hidden: boolean;
+  fontSize: number;
+  justify: string;
+}
+
+export interface SymbolPin {
+  number: string;
+  name: string;
+  kind: string;
+  x: number;
+  y: number;
+  ex: number;
+  ey: number;
+  hidden: boolean;
+  showName: boolean;
+  showNumber: boolean;
+  net: number | null;
+  netName: string | null;
+}
+
+export interface SchematicSymbol {
+  id: string;
+  kind: 'symbol';
+  libId: string;
+  ref: string;
+  value: string;
+  footprint: string;
+  unit: number;
+  bodyStyle: number;
+  x: number;
+  y: number;
+  angle: number;
+  mirror: string | null;
+  dnp: boolean;
+  inBom: boolean;
+  onBoard: boolean;
+  power: boolean;
+  powerFlag: boolean;
+  isPowerFlag: boolean;
+  bbox: { x: number; y: number; w: number; h: number };
+  net: number | null;
+  netName: string | null;
+  fields: SymbolField[];
+  properties: Record<string, string>;
+  shapes: SymbolShape[];
+  pins: SymbolPin[];
+  showPinNames: boolean;
+  showPinNumbers: boolean;
+}
+
+export interface SchematicWire {
+  id: string;
+  kind: 'wire' | 'bus';
+  points: number[][];
+  width: number;
+  strokeType: string;
+  net: number | null;
+  netName: string | null;
+}
+
+export interface SchematicLabel {
+  id: string;
+  kind: 'local' | 'global' | 'hierarchical';
+  text: string;
+  x: number;
+  y: number;
+  angle: number;
+  shape: string;
+  fontSize: number;
+  justify: string;
+  hidden: boolean;
+  net: number | null;
+  netName: string | null;
+}
+
+export interface SchematicJunction {
+  id: string;
+  x: number;
+  y: number;
+  diameter: number;
+  net: number | null;
+  netName: string | null;
+}
+
+export interface SheetPin {
+  name: string;
+  kind: string;
+  x: number;
+  y: number;
+  angle: number;
+  net: number | null;
+  netName: string | null;
+}
+
+export interface SchematicSheet {
+  id: string;
+  name: string;
+  file: string;
+  target: string | null;
+  page: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  pins: SheetPin[];
+}
+
+export interface SchematicNoConnect {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export interface SchematicText {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  angle: number;
+  fontSize: number;
+  justify: string;
+  hidden: boolean;
+}
+
+export interface SchematicPolyline {
+  id: string;
+  points: number[][];
+  width: number;
+  strokeType: string;
+  fill: string;
+}
+
+export interface Extent {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface SchematicScene {
+  kind: 'schematic';
+  projectId: string;
+  file: string;
+  sheetId: string;
+  sheetName: string;
+  sheetPath: string[];
+  page: string;
+  revision: string;
+  paper: { name: string; width: number; height: number };
+  titleBlock: Record<string, string>;
+  extent: Extent;
+  symbols: SchematicSymbol[];
+  wires: SchematicWire[];
+  labels: SchematicLabel[];
+  junctions: SchematicJunction[];
+  sheets: SchematicSheet[];
+  noConnects: SchematicNoConnect[];
+  texts: SchematicText[];
+  polylines: SchematicPolyline[];
+  nets: NetInfo[];
+  netClassStyles: Record<string, unknown>[];
+  netColors: Record<string, string>;
+  sheetNets: Record<string, number[]>;
+}
+
+export interface PcbLayer {
+  id: number;
+  technicalName: string;
+  name: string;
+  type: string;
+  group: string;
+  layerType: string;
+  color: string;
+  order: number;
+  visible: boolean;
+  opacity: number;
+}
+
+export interface PcbTrack {
+  id: string;
+  layer: string;
+  net: number | null;
+  netName: string | null;
+  width: number;
+  start: number[];
+  end: number[];
+}
+
+export interface PcbArc {
+  id: string;
+  layer: string;
+  net: number | null;
+  netName: string | null;
+  width: number;
+  points: number[][];
+}
+
+export interface PcbVia {
+  id: string;
+  x: number;
+  y: number;
+  size: number;
+  drill: number;
+  layers: string[];
+  net: number | null;
+  netName: string | null;
+}
+
+export interface PcbZone {
+  id: string;
+  layer: string;
+  net: number | null;
+  netName: string | null;
+  points: number[][];
+  outlineOnly?: boolean;
+}
+
+export interface PcbPad {
+  id: string;
+  footprint: string;
+  ref: string;
+  number: string;
+  type: string;
+  shape: string;
+  x: number;
+  y: number;
+  angle: number;
+  w: number;
+  h: number;
+  layers: string[];
+  net: number | null;
+  netName: string | null;
+  drill: { w: number; h: number; oval: boolean } | null;
+  roundrectRatio: number;
+  pinFunction: string;
+}
+
+export interface PcbFootprint {
+  id: string;
+  ref: string;
+  value: string;
+  libName: string;
+  layer: string;
+  x: number;
+  y: number;
+  angle: number;
+  dnp: boolean;
+  attrs: string[];
+  properties: Record<string, string>;
+  padCount: number;
+}
+
+export interface PcbGraphic {
+  id: string;
+  kind: 'polyline';
+  layer: string;
+  points: number[][];
+  width: number;
+  strokeType: string;
+  fill: boolean;
+  net: number | null;
+}
+
+export interface PcbText {
+  id: string;
+  kind: 'text';
+  layer: string;
+  x: number;
+  y: number;
+  angle: number;
+  text: string;
+  fontSize: number;
+  justify: string;
+  hidden: boolean;
+  footprint: string | null;
+  field?: string;
+  ref?: string;
+  isReference?: boolean;
+  isValue?: boolean;
+}
+
+export interface PcbAppearanceDefaults {
+  objectOpacity: { tracks: number; vias: number; pads: number; zones: number };
+  filters: {
+    references: boolean;
+    values: boolean;
+    footprintText: boolean;
+    hiddenText: boolean;
+    padNumbers: boolean;
+  };
+  zoneMode: 'filled' | 'outline' | 'hidden';
+  showRatsnest: boolean;
+}
+
+export interface PcbScene {
+  kind: 'pcb';
+  projectId: string;
+  file: string;
+  revision: string;
+  titleBlock: Record<string, string>;
+  layers: PcbLayer[];
+  extent: Extent;
+  boardOutline: number[][][];
+  defaultAppearance: PcbAppearanceDefaults;
+  nets: NetInfo[];
+  tracks: PcbTrack[];
+  arcs: PcbArc[];
+  vias: PcbVia[];
+  zones: PcbZone[];
+  pads: PcbPad[];
+  footprints: PcbFootprint[];
+  graphics: PcbGraphic[];
+  texts: PcbText[];
+  stackup: Record<string, string>[];
+}
+
+export interface LinkNet {
+  schematicNetId: number | null;
+  schematicName: string | null;
+  schematicKind?: string | null;
+  pcbNetId: number | null;
+  pcbName: string | null;
+  matchBy: 'name' | 'pins' | 'normalized' | null;
+  sharedPins?: [string, string][] | null;
+}
+
+export interface LinkRef {
+  symbols: { uuid: string; sheet: string; sheetName?: string }[];
+  footprints: {
+    uuid?: string;
+    ref?: string;
+    board?: string;
+    value?: string;
+    libName?: string;
+    layer?: string;
+    dnp?: boolean;
+  }[];
+  matched: boolean;
+  schematicName: string | null;
+  pcbName: string | null;
+}
+
+export interface LinkMap {
+  projectId: string;
+  revision: string;
+  status: 'matched' | 'mismatch';
+  mismatch: string[];
+  hashes: Record<string, string>;
+  refs: Record<string, LinkRef>;
+  nets: Record<string, LinkNet>;
+  netToSchematic: Record<string, number>;
+  unmatched: {
+    schematicRefs: string[];
+    pcbRefs: string[];
+    schematicNets: { name: string; id: number }[];
+    pcbNets: { name: string; id: number }[];
+  };
+}
+
+export interface BomRow {
+  reference: string;
+  value: string;
+  footprint: string;
+  manufacturer: string;
+  mpn: string;
+  description: string;
+  datasheet: string;
+  dnp: boolean;
+  inBom: boolean;
+  sheets: string[];
+  hasFootprint?: boolean;
+}
+
+export interface BomResponse {
+  projectId: string;
+  revision: string;
+  variant: string;
+  rows: BomRow[];
+  count: number;
+}
+
+export interface StackupResponse {
+  projectId: string;
+  revision: string;
+  layers: Record<string, string>[];
+  copperLayers: number;
+  netCount: number;
+  footprintCount: number;
+}
+
+export interface LayerState {
+  visible: boolean;
+  color: string;
+  opacity: number;
+}
+
+export interface PcbAppearance {
+  layerStates: Record<string, LayerState>;
+  collapsedGroups: Record<string, boolean>;
+  objectOpacity: { tracks: number; vias: number; pads: number; zones: number };
+  filters: {
+    references: boolean;
+    values: boolean;
+    footprintText: boolean;
+    hiddenText: boolean;
+    padNumbers: boolean;
+  };
+  presetName: string;
+  zoneMode: 'filled' | 'outline' | 'hidden';
+  showRatsnest: boolean;
+  activeSide: 'top' | 'bottom';
+  mirror: boolean;
+  highContrast: boolean;
+}
+
+export interface SavedPreset {
+  name: string;
+  layerStates: Record<string, LayerState>;
+  objectOpacity: PcbAppearance['objectOpacity'];
+  filters: PcbAppearance['filters'];
+  zoneMode: PcbAppearance['zoneMode'];
+  activeSide: PcbAppearance['activeSide'];
+  mirror: boolean;
+  highContrast: boolean;
+}
+
+export interface HoverInfo {
+  pane: 'schematic' | 'pcb';
+  worldX: number;
+  worldY: number;
+  netName?: string | null;
+  kind?: string;
+  label?: string;
+  scale: number;
+}
+
+export interface HighlightEntry {
+  key: string;
+  name: string;
+  schId: number | null;
+  pcbId: number | null;
+  color: string;
+  hex: string;
+}
+
+export interface SelectionInfo {
+  pane: 'schematic' | 'pcb';
+  kind: string;
+  title: string;
+  ref?: string;
+  value?: string;
+  footprint?: string;
+  libId?: string;
+  netName?: string | null;
+  netId?: number | null;
+  netClass?: string;
+  properties?: Record<string, string>;
+  pins?: { ref: string; pin: string; name?: string }[];
+  routedLength?: number;
+  layers?: string[];
+  trackCount?: number;
+  viaCount?: number;
+  x?: number;
+  y?: number;
+  layer?: string;
+  dnp?: boolean;
+}

@@ -1,0 +1,288 @@
+<script lang="ts">
+  import { app } from '../lib/state.svelte';
+  import { BUILTIN_PRESETS } from '../lib/presets';
+  import { cssColorToHex } from '../lib/theme';
+  import type { PcbLayer } from '../lib/types';
+  import Icon from './Icon.svelte';
+
+  let presetNameInput = $state('');
+  let fileInput: HTMLInputElement | undefined = $state();
+
+  const GROUP_ORDER = [
+    { id: 'copper', label: 'Copper' },
+    { id: 'silkscreen', label: 'Silkscreen' },
+    { id: 'mask', label: 'Solder mask' },
+    { id: 'paste', label: 'Solder paste' },
+    { id: 'mechanical', label: 'Mechanical' },
+    { id: 'fabrication', label: 'Fabrication' },
+    { id: 'documentation', label: 'Documentation' },
+    { id: 'adhesive', label: 'Adhesive' },
+    { id: 'user', label: 'User' },
+  ];
+
+  const groups = $derived.by(() => {
+    const layers = app.pcbScene?.layers ?? [];
+    return GROUP_ORDER.map((g) => ({
+      ...g,
+      layers: layers
+        .filter((l) => l.group === g.id)
+        .sort((a, b) => a.order - b.order),
+    })).filter((g) => g.layers.length > 0);
+  });
+
+  const presetOptions = $derived.by(() => {
+    const builtin = BUILTIN_PRESETS.map((p) => ({ id: p.id, label: p.label }));
+    const users = Object.keys(app.userPresets).map((id) => ({ id, label: `${id} (saved)` }));
+    return [...builtin, ...users];
+  });
+
+  const currentPreset = $derived.by(() => {
+    const name = app.pcbAppearance.presetName;
+    if (presetOptions.some((p) => p.id === name)) return name;
+    return '__custom__';
+  });
+
+  function groupVisible(layers: PcbLayer[]): boolean {
+    return layers.every((l) => app.pcbAppearance.layerStates[l.technicalName]?.visible);
+  }
+
+  function groupVisibleCount(layers: PcbLayer[]): number {
+    return layers.filter((l) => app.pcbAppearance.layerStates[l.technicalName]?.visible).length;
+  }
+
+  function layerState(tech: string, fallback: PcbLayer) {
+    return app.pcbAppearance.layerStates[tech] ?? { visible: fallback.visible, color: fallback.color, opacity: fallback.opacity };
+  }
+
+  function onPresetChange(e: Event) {
+    const value = (e.currentTarget as HTMLSelectElement).value;
+    if (!value || value === '__custom__') return;
+    if (app.userPresets[value]) app.applyUserPreset(value);
+    else app.applyPreset(value);
+  }
+
+  function savePreset() {
+    if (!presetNameInput.trim()) return;
+    app.saveUserPreset(presetNameInput);
+    presetNameInput = '';
+  }
+
+  function exportPresets() {
+    const blob = new Blob([app.exportUserPresetsJson()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kicad-viewer-layer-presets.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importPresets(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      app.importUserPresetsJson(text);
+    } finally {
+      input.value = '';
+    }
+  }
+</script>
+
+<div class="panel-section">
+  <div class="panel-section-header">
+    <div class="panel-title">
+      <Icon name="layers" size={13} />
+      PCB Layers &amp; Appearance
+    </div>
+    {#if app.pcbScene}
+      <span class="count" style="font-family: var(--mono); font-size: 9.5px; color: var(--text-muted);">
+        {app.pcbAppearance.activeSide === 'top' ? 'TOP' : 'BOTTOM'}
+      </span>
+    {/if}
+  </div>
+  <div class="panel-body">
+    {#if !app.pcbScene}
+      <div class="empty-state">No PCB board in this project.</div>
+    {:else}
+      <div class="appearance-toolbar">
+        <div class="field-row">
+          <label for="layer-preset-select">Preset</label>
+          <select id="layer-preset-select" value={currentPreset} onchange={onPresetChange}>
+            {#if currentPreset === '__custom__'}
+              <option value="__custom__">Custom</option>
+            {/if}
+            {#each presetOptions as opt (opt.id)}
+              <option value={opt.id}>{opt.label}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="preset-actions">
+          <input
+            type="text"
+            placeholder="Save preset name…"
+            bind:value={presetNameInput}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') savePreset();
+            }}
+          />
+          <button onclick={savePreset} disabled={!presetNameInput.trim()}>Save</button>
+          <button onclick={exportPresets} title="Export saved presets as JSON">
+            <Icon name="download" size={12} />
+          </button>
+          <button onclick={() => fileInput?.click()} title="Import presets JSON">
+            <Icon name="upload" size={12} />
+          </button>
+          <input type="file" accept="application/json" bind:this={fileInput} onchange={importPresets} style="display:none" />
+        </div>
+        {#if Object.keys(app.userPresets).length}
+          <div class="user-push">
+            {#each Object.keys(app.userPresets) as name (name)}
+              <span class="user-preset-chip" class:active={app.pcbAppearance.presetName === name}>
+                <button style="padding:0;border:none;background:none;color:inherit;font:inherit;" onclick={() => app.applyUserPreset(name)} title={`Apply ${name}`}>
+                  {name}
+                </button>
+                <button onclick={() => app.deleteUserPreset(name)} title={`Delete ${name}`}>×</button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="field-row" style="justify-content: space-between;">
+          <div class="segmented" role="group" aria-label="Board side">
+            <button class:active={app.pcbAppearance.activeSide === 'top'} onclick={() => app.setActiveSide('top')}>Top</button>
+            <button class:active={app.pcbAppearance.activeSide === 'bottom'} onclick={() => app.setActiveSide('bottom')}>Bottom</button>
+          </div>
+          <button
+            class="mini-btn"
+            class:active={app.pcbAppearance.mirror}
+            title="Mirror horizontally (bottom view)"
+            onclick={() => app.setMirror(!app.pcbAppearance.mirror)}
+          >
+            <Icon name="flip" size={11} /> Mirror
+          </button>
+          <button
+            class="mini-btn"
+            class:active={app.pcbAppearance.highContrast}
+            title="Dim layers on the opposite side"
+            onclick={() => app.setHighContrast(!app.pcbAppearance.highContrast)}
+          >
+            Contrast
+          </button>
+        </div>
+
+        <div class="field-row" style="justify-content: space-between;">
+          <span style="font-size: 11px; color: var(--text-dim);">Zones</span>
+          <div class="segmented" role="group" aria-label="Zone display mode">
+            <button class:active={app.pcbAppearance.zoneMode === 'filled'} onclick={() => app.setZoneMode('filled')}>Filled</button>
+            <button class:active={app.pcbAppearance.zoneMode === 'outline'} onclick={() => app.setZoneMode('outline')}>Outline</button>
+            <button class:active={app.pcbAppearance.zoneMode === 'hidden'} onclick={() => app.setZoneMode('hidden')}>Hidden</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sub-group-title">Layer groups</div>
+      <div class="layer-groups">
+        {#each groups as group (group.id)}
+          {@const collapsed = !!app.pcbAppearance.collapsedGroups[group.id]}
+          {@const allVisible = groupVisible(group.layers)}
+          <div class="layer-group">
+            <div class="layer-group-header">
+              <button
+                class="chev {collapsed ? '' : 'open'}"
+                style="transform: rotate({collapsed ? 0 : 90}deg)"
+                onclick={() => app.toggleGroupCollapsed(group.id)}
+                title={collapsed ? 'Expand group' : 'Collapse group'}
+              >
+                <Icon name="chevron" size={10} />
+              </button>
+              <span class="g-name">{group.label}</span>
+              <span class="count">{groupVisibleCount(group.layers)}/{group.layers.length}</span>
+              <button
+                class="eye-btn"
+                class:on={allVisible}
+                onclick={() => app.toggleGroupVisibility(group.id)}
+                title={allVisible ? `Hide all ${group.label}` : `Show all ${group.label}`}
+              >
+                <Icon name={allVisible ? 'eye' : 'eye-off'} size={13} />
+              </button>
+            </div>
+            {#if !collapsed}
+              <div class="layer-rows">
+                {#each group.layers as layer (layer.technicalName)}
+                  {@const st = layerState(layer.technicalName, layer)}
+                  <div class="layer-row" class:dim={!st.visible} title={`${layer.name} — ${layer.technicalName}`}>
+                    <button
+                      class="eye-btn"
+                      class:on={st.visible}
+                      onclick={() => app.setLayerVisible(layer.technicalName, !st.visible)}
+                      title={st.visible ? 'Hide layer' : 'Show layer'}
+                    >
+                      <Icon name={st.visible ? 'eye' : 'eye-off'} size={12} />
+                    </button>
+                    <span class="swatch" style={`background: ${cssColorToHex(st.color, layer.color)};`}>
+                      <input
+                        type="color"
+                        value={cssColorToHex(st.color, layer.color)}
+                        oninput={(e) => app.setLayerColor(layer.technicalName, (e.currentTarget as HTMLInputElement).value)}
+                        title="Layer color"
+                      />
+                    </span>
+                    <span class="l-name">
+                      <span class="plain">{layer.name}</span>
+                      {#if layer.name !== layer.technicalName}
+                        <span class="tech">{layer.technicalName}</span>
+                      {/if}
+                    </span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={Math.round(st.opacity * 100)}
+                      oninput={(e) => app.setLayerOpacity(layer.technicalName, Number((e.currentTarget as HTMLInputElement).value) / 100)}
+                      title={`Layer opacity: ${Math.round(st.opacity * 100)}%`}
+                    />
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+
+      <div class="sub-group-title">Object opacity</div>
+      <div class="opacity-grid">
+        {#each [['tracks', 'Tracks'], ['vias', 'Vias'], ['pads', 'Pads'], ['zones', 'Zones']] as [key, label] (key)}
+          <div class="opacity-control">
+            <div class="top">
+              <span>{label}</span>
+              <span>{Math.round(app.pcbAppearance.objectOpacity[key as keyof typeof app.pcbAppearance.objectOpacity] * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={Math.round(app.pcbAppearance.objectOpacity[key as keyof typeof app.pcbAppearance.objectOpacity] * 100)}
+              oninput={(e) => app.setObjectOpacity(key as any, Number((e.currentTarget as HTMLInputElement).value) / 100)}
+            />
+          </div>
+        {/each}
+      </div>
+
+      <div class="sub-group-title">Visibility filters</div>
+      <div class="filter-grid">
+        {#each [['references', 'References'], ['values', 'Values'], ['footprintText', 'Footprint text'], ['hiddenText', 'Hidden text']] as [key, label] (key)}
+          <label class="check-row">
+            <input
+              type="checkbox"
+              checked={app.pcbAppearance.filters[key as keyof typeof app.pcbAppearance.filters]}
+              onchange={(e) => app.setFilter(key as any, (e.currentTarget as HTMLInputElement).checked)}
+            />
+            {label}
+          </label>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</div>

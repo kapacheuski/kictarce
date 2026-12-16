@@ -1,0 +1,17 @@
+services:
+  kicad-viewer:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: kicad-viewer:local
+    restart: unless-stopped
+    ports:
+      - "8091:8000"
+    environment:
+      VIEWER_ROOTS: /projects
+      VIEWER_PORT: "8000"
+    volumes:
+      # Read-only: the viewer never writes to KiCad project directories.
+      - ${VIEWER_PROJECTS_DIR:-../..}:/projects:ro
+    labels:
+      - "com.uavlas.service=kicad-viewer"

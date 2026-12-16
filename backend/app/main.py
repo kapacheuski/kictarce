@@ -1,0 +1,268 @@
+"""FastAPI application for the KiCad viewer."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import Settings, load_settings
+from .events import EventHub, watch_projects
+from .service import ProjectManager
+
+logger = logging.getLogger("kicad_viewer")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+VERSION = "0.1.0"
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        manager = ProjectManager(settings.roots)
+        hub = EventHub()
+        app.state.manager = manager
+        app.state.hub = hub
+        app.state.settings = settings
+        stop_event = asyncio.Event()
+        watcher_task: asyncio.Task | None = None
+        if settings.watch:
+            watcher_task = asyncio.create_task(watch_projects(manager, hub, stop_event))
+        try:
+            yield
+        finally:
+            stop_event.set()
+            if watcher_task is not None:
+                watcher_task.cancel()
+                try:
+                    await watcher_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+    app = FastAPI(title="KiCad Viewer", version=VERSION, lifespan=lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=800)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    def manager(request: Request) -> ProjectManager:
+        return request.app.state.manager
+
+    def error_response(status: int, code: str, message: str) -> JSONResponse:
+        return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+    @app.get("/api/health")
+    async def health(request: Request) -> dict[str, Any]:
+        mgr = manager(request)
+        return {
+            "status": "ok",
+            "version": VERSION,
+            "projects": len(mgr._project_index()),
+            "roots": [str(r) for r in mgr.roots],
+        }
+
+    @app.get("/api/projects")
+    async def projects(request: Request) -> dict[str, Any]:
+        mgr = manager(request)
+        try:
+            items = mgr.list_projects()
+        except Exception as exc:
+            logger.exception("Failed listing projects")
+            return error_response(500, "scan_failed", str(exc))
+        return {"projects": items}
+
+    @app.get("/api/events")
+    async def events(
+        request: Request,
+        projects: str | None = Query(default=None),
+    ) -> StreamingResponse:
+        hub: EventHub = request.app.state.hub
+        wanted = {p.strip() for p in (projects or "").split(",") if p.strip()}
+
+        async def gen():
+            q = await hub.subscribe()
+            try:
+                yield "retry: 3000\n\n"
+                hello = {"serverVersion": VERSION, "time": _now_iso(), "projects": sorted(wanted)}
+                yield f"event: hello\ndata: {json.dumps(hello)}\n\n"
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        item = await asyncio.wait_for(q.get(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        yield f"event: heartbeat\ndata: {json.dumps({'time': _now_iso()})}\n\n"
+                        continue
+                    data = item["data"]
+                    pid = data.get("projectId")
+                    if wanted and pid and pid not in wanted:
+                        continue
+                    yield f"event: {item['event']}\ndata: {json.dumps(data)}\n\n"
+            finally:
+                await hub.unsubscribe(q)
+
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "X-Accel-Buffering": "no",
+                "Connection": "keep-alive",
+            },
+        )
+
+    # --- project-scoped routes (more specific first) -------------------
+    @app.get("/api/projects/{project_id:path}/files")
+    async def project_files(project_id: str, request: Request):
+        try:
+            entry = manager(request).get_entry(project_id)
+        except KeyError:
+            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+        files = []
+        for rel, digest in sorted(entry.project.file_hashes.items()):
+            path = entry.directory / rel
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            kind = "board" if rel.endswith(".kicad_pcb") else "schematic" if rel.endswith(".kicad_sch") else "project"
+            files.append({"path": rel, "kind": kind, "size": size, "hash": digest})
+        return {"projectId": project_id, "files": files}
+
+    @app.get("/api/projects/{project_id:path}/scenes/{file_name}")
+    async def project_scene(
+        project_id: str,
+        file_name: str,
+        request: Request,
+        sheet: str | None = Query(default=None),
+    ):
+        mgr = manager(request)
+        try:
+            entry = mgr.get_entry(project_id)
+            project = entry.project
+            board_name = project.board_file.name if project.board_file else None
+            if file_name in ("pcb", "board") or (board_name and file_name == board_name):
+                scene = mgr.get_pcb_scene(project_id)
+            elif file_name in ("schematic", "sch", "root") or file_name == project.root_sch.name:
+                scene = mgr.get_schematic_scene(project_id, sheet_id=sheet, file=None)
+            else:
+                if sheet:
+                    scene = mgr.get_schematic_scene(project_id, sheet_id=sheet)
+                else:
+                    scene = mgr.get_schematic_scene(project_id, file=file_name)
+        except KeyError as exc:
+            return error_response(404, "not_found", f"Not found: {exc}")
+        except FileNotFoundError as exc:
+            return error_response(404, "not_found", str(exc))
+        except PermissionError:
+            return error_response(403, "forbidden", "Path is outside configured roots")
+        except Exception as exc:
+            logger.exception("Scene build failed")
+            return error_response(422, "parse_error", str(exc))
+        resp = JSONResponse(scene)
+        resp.headers["Cache-Control"] = "private, no-store"
+        resp.headers["ETag"] = f'"{scene.get("revision", "")}-{scene.get("kind", "")}-{scene.get("sheetId", "pcb")}"'
+        return resp
+
+    @app.get("/api/projects/{project_id:path}/link-map")
+    async def project_link_map(project_id: str, request: Request):
+        try:
+            return manager(request).get_link_map(project_id)
+        except KeyError:
+            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+        except Exception as exc:
+            logger.exception("Link map failed")
+            return error_response(422, "link_map_error", str(exc))
+
+    @app.get("/api/projects/{project_id:path}/bom")
+    async def project_bom(project_id: str, request: Request, variant: str | None = Query(default=None)):
+        try:
+            return manager(request).get_bom(project_id, variant)
+        except KeyError:
+            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+
+    @app.get("/api/projects/{project_id:path}/stackup")
+    async def project_stackup(project_id: str, request: Request):
+        try:
+            return manager(request).get_stackup(project_id)
+        except KeyError:
+            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+        except FileNotFoundError as exc:
+            return error_response(404, "no_board", str(exc))
+
+    @app.get("/api/projects/{project_id:path}/nets")
+    async def project_nets(project_id: str, request: Request):
+        try:
+            return manager(request).get_nets(project_id)
+        except KeyError:
+            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+
+    @app.get("/api/projects/{project_id:path}/scenes")
+    async def project_scene_query(
+        project_id: str,
+        request: Request,
+        kind: str = Query(default="schematic"),
+        sheet: str | None = Query(default=None),
+    ):
+        mgr = manager(request)
+        try:
+            if kind in ("pcb", "board"):
+                return mgr.get_pcb_scene(project_id)
+            return mgr.get_schematic_scene(project_id, sheet_id=sheet)
+        except KeyError:
+            return error_response(404, "not_found", "Scene not found")
+        except FileNotFoundError as exc:
+            return error_response(404, "no_board", str(exc))
+
+    @app.get("/api/projects/{project_id:path}")
+    async def project_detail(project_id: str, request: Request):
+        try:
+            entry = manager(request).get_entry(project_id)
+            return manager(request).get_summary(project_id)
+        except KeyError:
+            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+        except Exception as exc:
+            logger.exception("Project load failed")
+            return error_response(422, "parse_error", str(exc))
+
+    # Static frontend (production build).
+    dist = settings.frontend_dist
+    if dist.exists() and (dist / "index.html").exists():
+        app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
+    else:
+        @app.get("/")
+        async def dev_root():
+            return JSONResponse(
+                {
+                    "name": "KiCad Viewer API",
+                    "version": VERSION,
+                    "message": "Frontend build not found. Run `npm run build` in frontend/ or use the Vite dev server.",
+                    "docs": "/docs",
+                }
+            )
+
+    return app
+
+
+def _now_iso() -> str:
+    import datetime as _dt
+
+    return _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+
+app = create_app()

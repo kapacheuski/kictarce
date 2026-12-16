@@ -16,6 +16,10 @@ frontend/.svelte-kit/
 .cache/
 out/
 *.log
+frontend/playwright-report/
+frontend/test-results/
+*.cpuprofile
+*.trace
 
 # OS/editor
 .DS_Store

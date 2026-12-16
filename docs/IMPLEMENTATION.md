@@ -8,6 +8,20 @@ See [`PLAN.md`](PLAN.md), [`MODERN-FEATURES.md`](MODERN-FEATURES.md),
 [`ARCHITECTURE.md`](ARCHITECTURE.md), [`REALTIME.md`](REALTIME.md) and
 [`API.md`](API.md) for the product and design context.
 
+## Current status (MVP)
+
+Implemented: scaffold, KiCad 10 schematic/PCB parser, schematic connectivity
+(validated against KiCad netlist export on the pilot), scene normalization and
+cache, read-only API, schematic and PCB PixiJS renderers, click-to-highlight
+nets, cursor-centred zoom, synchronized split view with link map, modern
+theming, PCB layer transparency/object opacity/presets/filters, BOM and stackup
+views, command palette, deep links, SSE watcher with state-preserving reloads,
+and backend/frontend tests.
+
+Remaining per the phases below: P1 items (ERC/DRC markers, measurement, live
+insets, variants, custom theme editor, export, deployment packaging) and P2
+items (revision comparison, comments, presence, 3D, embed mode).
+
 ## Milestone overview
 
 | # | Step | Deliverable | Depends on |

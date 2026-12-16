@@ -1,0 +1,82 @@
+<script lang="ts">
+  import { app } from '../lib/state.svelte';
+  import Icon from './Icon.svelte';
+
+  const currentSheet = $derived(app.project?.sheets.find((s) => s.id === app.sheetId));
+  const mismatchTitle = $derived(app.linkMap?.mismatch?.join(' · ') || '');
+  const matchedCount = $derived(
+    app.linkMap ? Object.values(app.linkMap.nets).filter((n) => n.schematicNetId != null && n.pcbNetId != null).length : 0,
+  );
+</script>
+
+<div class="toolbar">
+  <div class="toolbar-group">
+    <div class="breadcrumb">
+      <strong>{app.project?.title || app.projectId || 'No project'}</strong>
+      {#if app.viewMode !== 'pcb' && currentSheet}
+        <span>›</span>
+        <span class="breadcrumb-chip">p.{currentSheet.page}</span>
+        <span>{currentSheet.name}</span>
+      {:else if app.viewMode === 'pcb' && app.pcbScene}
+        <span>›</span>
+        <span class="breadcrumb-chip">{app.pcbScene.file}</span>
+      {/if}
+    </div>
+    {#if app.viewMode === 'split' && app.pcbScene}
+      <span class="toolbar-divider"></span>
+      <button
+        class="mini-btn"
+        class:active={app.revealOther}
+        title="Pan the other pane to selected net/component when needed"
+        onclick={() => (app.revealOther = !app.revealOther)}
+      >
+        <Icon name="target" size={12} />
+        Reveal other pane
+      </button>
+      <button
+        class="mini-btn"
+        title="Toggle split orientation"
+        onclick={() => app.setSplitOrientation(app.splitOrientation === 'vertical' ? 'horizontal' : 'vertical')}
+      >
+        <Icon name={app.splitOrientation === 'vertical' ? 'split' : 'panels'} size={12} />
+        {app.splitOrientation === 'vertical' ? 'Side by side' : 'Stacked'}
+      </button>
+    {/if}
+  </div>
+
+  <span class="toolbar-divider"></span>
+
+  <div class="highlight-bar">
+    {#if app.highlighted.length}
+      <span class="highlight-label">Highlighted</span>
+      {#each app.highlighted as h (h.key)}
+        <span
+          class="net-chip"
+          style={`border-color: ${h.hex}66; background: ${h.hex}14;`}
+          title={h.key}
+        >
+          <span class="dot" style={`background: ${h.hex}; box-shadow: 0 0 6px ${h.hex}88;`}></span>
+          <span class="name">{h.name}</span>
+          <button class="remove" title="Remove highlight" onclick={() => app.removeHighlight(h.key)}>×</button>
+        </span>
+      {/each}
+      <button class="mini-btn" title="Fit highlighted nets" onclick={() => app.fitHighlight()}>
+        <Icon name="fit" size={12} /> Fit
+      </button>
+      <button class="mini-btn" title="Clear highlight (Esc)" onclick={() => app.clearHighlights()}>
+        <Icon name="close" size={12} /> Clear
+      </button>
+    {:else}
+      <span class="panel-note">
+        <Icon name="info" size={12} />
+        Click a wire, label, pin, track, pad or net to highlight it across both panes · Shift-click to add nets
+      </span>
+    {/if}
+    {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
+      <span class="mini-btn" style="margin-left:auto; color: var(--amber); border-color: rgba(241,184,91,.32);" title={mismatchTitle}>
+        <Icon name="warning" size={12} />
+        {matchedCount} matched · schematic/PCB mismatch
+      </span>
+    {/if}
+  </div>
+</div>

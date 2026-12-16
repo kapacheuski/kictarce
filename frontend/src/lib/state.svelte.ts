@@ -1,0 +1,1037 @@
+import {
+  fetchBom,
+  fetchLinkMap,
+  fetchPcbScene,
+  fetchProject,
+  fetchProjects,
+  fetchSchematicScene,
+  fetchStackup,
+} from './api';
+import { applyTheme, colorForNet, resolveTheme, type ResolvedTheme, type ThemeMode } from './theme';
+import {
+  applyBuiltinPreset,
+  makeDefaultLayerStates,
+} from './presets';
+import type {
+  BomResponse,
+  HighlightEntry,
+  HoverInfo,
+  LayerState,
+  LinkMap,
+  LinkNet,
+  PcbAppearance,
+  PcbFootprint,
+  PcbScene,
+  ProjectDetail,
+  SavedPreset,
+  SchematicScene,
+  SchematicSymbol,
+  SelectionInfo,
+  StackupResponse,
+} from './types';
+
+const THEME_KEY = 'kv-theme';
+const LAST_PROJECT_KEY = 'kv-last-project';
+const PRESETS_KEY = 'kv-pcb-presets';
+const APPEARANCE_KEY = (projectId: string) => `kv-pcb-appearance:${projectId}`;
+
+function defaultAppearance(pcb: PcbScene | null): PcbAppearance {
+  const defaults = pcb?.defaultAppearance;
+  return {
+    layerStates: pcb ? makeDefaultLayerStates(pcb.layers) : {},
+    collapsedGroups: { mask: true, paste: true, adhesive: true, mechanical: false, fabrication: true, documentation: true, user: true },
+    objectOpacity: { ...(defaults?.objectOpacity ?? { tracks: 1, vias: 1, pads: 1, zones: 0.35 }) },
+    filters: {
+      ...(defaults?.filters ?? {
+        references: true,
+        values: false,
+        footprintText: false,
+        hiddenText: false,
+        padNumbers: false,
+      }),
+    },
+    presetName: 'usual',
+    zoneMode: defaults?.zoneMode ?? 'filled',
+    showRatsnest: defaults?.showRatsnest ?? true,
+    activeSide: 'top',
+    mirror: false,
+    highContrast: false,
+  };
+}
+
+function loadUserPresets(): Record<string, SavedPreset> {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, SavedPreset>;
+    }
+  } catch {}
+  return {};
+}
+
+export class AppState {
+  // project + data
+  projects = $state<ProjectDetail[]>([]);
+  projectsLoading = $state(true);
+  projectId = $state('');
+  project = $state<ProjectDetail | null>(null);
+  schScene = $state<SchematicScene | null>(null);
+  pcbScene = $state<PcbScene | null>(null);
+  linkMap = $state<LinkMap | null>(null);
+  bom = $state<BomResponse | null>(null);
+  stackup = $state<StackupResponse | null>(null);
+  loadingProject = $state(false);
+  loadingSch = $state(false);
+  loadingPcb = $state(false);
+  loadingBom = $state(false);
+  loadingStackup = $state(false);
+  errorMessage = $state('');
+  toast = $state<{ message: string; kind: 'info' | 'warn' | 'error' } | null>(null);
+  saving = $state(false);
+
+  // navigation / view
+  viewMode = $state<'schematic' | 'split' | 'pcb'>('split');
+  sheetId = $state('');
+  activePane = $state<'schematic' | 'pcb'>('schematic');
+  splitOrientation = $state<'vertical' | 'horizontal'>('vertical');
+  divider = $state(0.5);
+  sidebarLeft = $state(true);
+  sidebarRight = $state(true);
+  rightTab = $state<'nets' | 'inspector' | 'bom' | 'stackup'>('nets');
+  netFilter = $state('');
+  netClassFilter = $state('');
+  netScope = $state<'all' | 'schematic' | 'pcb'>('all');
+  bomFilter = $state('');
+  bomDnpOnly = $state(false);
+  revealOther = $state(true);
+  showShortcuts = $state(false);
+  commandOpen = $state(false);
+  showDiagnostics = $state(false);
+
+  // theme
+  themeMode = $state<ThemeMode>('system');
+  resolvedTheme = $state<ResolvedTheme>('dark');
+
+  // interaction
+  highlighted = $state<HighlightEntry[]>([]);
+  selectedRef = $state('');
+  selection = $state<SelectionInfo | null>(null);
+  hover = $state<HoverInfo | null>(null);
+  units = $state<'mm' | 'mil'>('mm');
+
+  // pcb appearance
+  pcbAppearance = $state<PcbAppearance>(defaultAppearance(null));
+  userPresets = $state<Record<string, SavedPreset>>({});
+
+  // realtime / status
+  liveStatus = $state<'connecting' | 'connected' | 'reconnecting' | 'offline'>('connecting');
+  lastUpdate = $state<Date | null>(null);
+  revision = $state('');
+  updateCounter = $state(0);
+
+  private _loadSeq = 0;
+  private _eventSource: EventSource | null = null;
+  private _reloadTimer: number | null = null;
+  private _toastTimer: number | null = null;
+  private _pollTimer: number | null = null;
+
+  async init(): Promise<void> {
+    const params = new URLSearchParams(window.location.search);
+    const savedTheme = (localStorage.getItem(THEME_KEY) as ThemeMode) || 'system';
+    const urlTheme = params.get('theme') as ThemeMode | null;
+    this.themeMode = urlTheme && ['dark', 'light', 'system'].includes(urlTheme) ? urlTheme : savedTheme;
+    this.resolvedTheme = applyTheme(this.themeMode);
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+      if (this.themeMode === 'system') {
+        this.resolvedTheme = applyTheme('system');
+      }
+    });
+    this.userPresets = loadUserPresets();
+
+    try {
+      this.projects = await fetchProjects();
+    } catch (err) {
+      this.errorMessage = `Could not list projects: ${(err as Error).message}`;
+    } finally {
+      this.projectsLoading = false;
+    }
+
+    const urlProject = params.get('project');
+    const lastProject = localStorage.getItem(LAST_PROJECT_KEY);
+    let chosen = '';
+    if (urlProject) {
+      const match = this.projects.find((p) => p.id === urlProject || p.id.endsWith('/' + urlProject) || p.id.split('/').pop() === urlProject);
+      chosen = match ? match.id : urlProject;
+    } else if (lastProject && this.projects.some((p) => p.id === lastProject)) {
+      chosen = lastProject;
+    } else if (this.projects.length) {
+      chosen = this.projects[0].id;
+    }
+    if (chosen) {
+      await this.openProject(chosen, { fromUrl: true });
+    }
+    this.connectEvents();
+  }
+
+  async refreshProjects(): Promise<void> {
+    try {
+      this.projects = await fetchProjects();
+    } catch {}
+  }
+
+  async openProject(projectId: string, opts: { fromUrl?: boolean } = {}): Promise<void> {
+    const seq = ++this._loadSeq;
+    this.projectId = projectId;
+    this.loadingProject = true;
+    this.errorMessage = '';
+    this.toast = null;
+    this.schScene = null;
+    this.pcbScene = null;
+    this.linkMap = null;
+    this.bom = null;
+    this.stackup = null;
+    this.highlighted = [];
+    this.selectedRef = '';
+    this.selection = null;
+    this.sheetId = '';
+    this.revision = '';
+    localStorage.setItem(LAST_PROJECT_KEY, projectId);
+
+    const params = new URLSearchParams(window.location.search);
+    const urlView = params.get('view');
+    if (urlView && ['schematic', 'split', 'pcb'].includes(urlView)) {
+      this.viewMode = urlView as typeof this.viewMode;
+    }
+    try {
+      const project = await fetchProject(projectId);
+      if (seq !== this._loadSeq) return;
+      this.project = project;
+      this.revision = project.rev || project.revision;
+      const urlSheet = params.get('sheet');
+      const sheet =
+        (urlSheet && project.sheets.find((s) => s.id === urlSheet || s.name === urlSheet || s.file === urlSheet)?.id) ||
+        project.sheets.find((s) => s.root)?.id ||
+        project.sheets[0]?.id ||
+        '';
+      this.sheetId = sheet;
+
+      const tasks: Promise<unknown>[] = [];
+      this.loadingSch = true;
+      this.loadingPcb = !!project.board;
+      tasks.push(
+        fetchSchematicScene(projectId, sheet)
+          .then((scene) => {
+            if (seq !== this._loadSeq) return;
+            this.schScene = scene;
+            this.sheetId = scene.sheetId;
+          })
+          .catch((err) => {
+            if (seq === this._loadSeq) this.errorMessage = `Schematic failed: ${(err as Error).message}`;
+          })
+          .finally(() => {
+            if (seq === this._loadSeq) this.loadingSch = false;
+          }),
+      );
+      if (project.board) {
+        tasks.push(
+          fetchPcbScene(projectId)
+            .then((scene) => {
+              if (seq !== this._loadSeq) return;
+              this.pcbScene = scene;
+              this.initAppearance(scene);
+            })
+            .catch((err) => {
+              if (seq === this._loadSeq) this.errorMessage = `Board failed: ${(err as Error).message}`;
+            })
+            .finally(() => {
+              if (seq === this._loadSeq) this.loadingPcb = false;
+            }),
+        );
+      } else {
+        this.initAppearance(null);
+      }
+      tasks.push(
+        fetchLinkMap(projectId)
+          .then((lm) => {
+            if (seq !== this._loadSeq) return;
+            this.linkMap = lm;
+            this.reconcileHighlights();
+          })
+          .catch(() => {}),
+      );
+      await Promise.allSettled(tasks);
+      if (seq !== this._loadSeq) return;
+      // URL net / preset / side overrides.
+      const netParam = params.get('net');
+      if (netParam) this.highlightByName(netParam, true);
+      this.applyUrlAppearance(params);
+      this.lastUpdate = new Date();
+      this.syncUrl();
+      this.connectEvents();
+      this.updateCounter++;
+    } catch (err) {
+      if (seq === this._loadSeq) {
+        this.errorMessage = `Could not open project: ${(err as Error).message}`;
+      }
+    } finally {
+      if (seq === this._loadSeq) this.loadingProject = false;
+    }
+  }
+
+  private applyUrlAppearance(params: URLSearchParams): void {
+    const side = params.get('side');
+    if (side === 'top' || side === 'bottom') {
+      this.setActiveSide(side);
+    }
+    if (params.get('mirror') === '1') {
+      this.pcbAppearance = { ...this.pcbAppearance, mirror: true };
+    }
+    const preset = params.get('preset');
+    if (preset && this.pcbScene) {
+      if (this.userPresets[preset]) this.applyUserPreset(preset);
+      else this.applyPreset(preset);
+    }
+  }
+
+  async reloadFromDisk(reason = 'Files changed on disk'): Promise<void> {
+    if (!this.projectId) return;
+    this.saving = true;
+    const seq = this._loadSeq;
+    try {
+      const project = await fetchProject(this.projectId);
+      if (seq !== this._loadSeq) return;
+      this.project = project;
+      this.revision = project.rev || project.revision;
+      const sheet = this.sheetId || project.sheets.find((s) => s.root)?.id || project.sheets[0]?.id || '';
+      const [sch, pcb, lm] = await Promise.allSettled([
+        fetchSchematicScene(this.projectId, sheet),
+        project.board ? fetchPcbScene(this.projectId) : Promise.resolve(null),
+        fetchLinkMap(this.projectId),
+      ]);
+      if (seq !== this._loadSeq) return;
+      if (sch.status === 'fulfilled') {
+        this.schScene = sch.value;
+        this.sheetId = sch.value.sheetId;
+      }
+      if (pcb.status === 'fulfilled' && pcb.value) {
+        const prevAppearance = this.pcbAppearance;
+        this.pcbScene = pcb.value;
+        this.mergeLayersIntoAppearance(pcb.value, prevAppearance);
+      }
+      if (lm.status === 'fulfilled') {
+        this.linkMap = lm.value;
+        this.reconcileHighlights();
+      }
+      this.lastUpdate = new Date();
+      this.updateCounter++;
+      this.saving = false;
+      this.showToast(`${reason} — updated to ${project.revision}`, 'info');
+      if (this.rightTab === 'bom' && project.board) this.loadBom(true);
+    } catch (err) {
+      this.errorMessage = `Update failed: ${(err as Error).message}`;
+      this.showToast(`Update failed: ${(err as Error).message}`, 'error');
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  showToast(message: string, kind: 'info' | 'warn' | 'error' = 'info'): void {
+    this.toast = { message, kind };
+    if (this._toastTimer) window.clearTimeout(this._toastTimer);
+    this._toastTimer = window.setTimeout(() => {
+      this.toast = null;
+    }, 4200);
+  }
+
+  connectEvents(): void {
+    if (this._eventSource) {
+      this._eventSource.close();
+      this._eventSource = null;
+    }
+    if (this._pollTimer) {
+      window.clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+    try {
+      const es = new EventSource('/api/events');
+      this._eventSource = es;
+      this.liveStatus = 'connecting';
+      es.addEventListener('hello', () => {
+        this.liveStatus = 'connected';
+      });
+      es.addEventListener('heartbeat', () => {
+        this.liveStatus = 'connected';
+      });
+      es.addEventListener('project.changed', (ev) => {
+        this.liveStatus = 'connected';
+        try {
+          const data = JSON.parse((ev as MessageEvent).data);
+          if (data.projectId === this.projectId) {
+            if (this._reloadTimer) window.clearTimeout(this._reloadTimer);
+            this._reloadTimer = window.setTimeout(() => {
+              this.reloadFromDisk('Updated from disk');
+            }, 120);
+          }
+        } catch {}
+      });
+      es.addEventListener('parse.error', (ev) => {
+        try {
+          const data = JSON.parse((ev as MessageEvent).data);
+          if (data.projectId === this.projectId) {
+            this.errorMessage = `Parse error: ${data.message}`;
+            this.showToast(`Parse error: ${data.message}`, 'error');
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        this.liveStatus = 'reconnecting';
+      };
+      es.onopen = () => {
+        this.liveStatus = 'connected';
+      };
+    } catch {
+      this.liveStatus = 'offline';
+    }
+  }
+
+  async loadSheet(sheetId: string): Promise<void> {
+    if (!sheetId || !this.projectId || sheetId === this.sheetId) return;
+    const seq = this._loadSeq;
+    this.loadingSch = true;
+    this.activePane = 'schematic';
+    try {
+      const scene = await fetchSchematicScene(this.projectId, sheetId);
+      if (seq !== this._loadSeq) return;
+      this.schScene = scene;
+      this.sheetId = scene.sheetId;
+      this.syncUrl();
+      this.updateCounter++;
+    } catch (err) {
+      this.showToast(`Sheet failed: ${(err as Error).message}`, 'error');
+    } finally {
+      if (seq === this._loadSeq) this.loadingSch = false;
+    }
+  }
+
+  async loadBom(force = false): Promise<void> {
+    if (!this.projectId) return;
+    if (this.bom && !force) return;
+    this.loadingBom = true;
+    try {
+      this.bom = await fetchBom(this.projectId);
+    } catch (err) {
+      this.showToast(`BOM failed: ${(err as Error).message}`, 'error');
+    } finally {
+      this.loadingBom = false;
+    }
+  }
+
+  async loadStackup(force = false): Promise<void> {
+    if (!this.projectId) return;
+    if (this.stackup && !force) return;
+    this.loadingStackup = true;
+    try {
+      this.stackup = await fetchStackup(this.projectId);
+    } catch (err) {
+      this.showToast(`Stackup failed: ${(err as Error).message}`, 'error');
+    } finally {
+      this.loadingStackup = false;
+    }
+  }
+
+  // --- theme ----------------------------------------------------------
+  setTheme(mode: ThemeMode): void {
+    this.themeMode = mode;
+    localStorage.setItem(THEME_KEY, mode);
+    this.resolvedTheme = applyTheme(mode);
+  }
+
+  // --- appearance -----------------------------------------------------
+  initAppearance(pcb: PcbScene | null): void {
+    const base = defaultAppearance(pcb);
+    if (!pcb) {
+      this.pcbAppearance = base;
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(APPEARANCE_KEY(this.projectId));
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<PcbAppearance>;
+        const merged: PcbAppearance = {
+          ...base,
+          ...saved,
+          layerStates: { ...base.layerStates },
+          objectOpacity: { ...base.objectOpacity, ...(saved.objectOpacity ?? {}) },
+          filters: { ...base.filters, ...(saved.filters ?? {}) },
+          collapsedGroups: { ...base.collapsedGroups, ...(saved.collapsedGroups ?? {}) },
+        };
+        for (const l of pcb.layers) {
+          const s = saved.layerStates?.[l.technicalName];
+          if (s) {
+            merged.layerStates[l.technicalName] = {
+              visible: !!s.visible,
+              color: s.color || l.color,
+              opacity: typeof s.opacity === 'number' ? Math.max(0, Math.min(1, s.opacity)) : l.opacity,
+            };
+          }
+        }
+        this.pcbAppearance = merged;
+        return;
+      }
+    } catch {}
+    this.pcbAppearance = base;
+  }
+
+  private mergeLayersIntoAppearance(pcb: PcbScene, prev: PcbAppearance): void {
+    const layerStates: Record<string, LayerState> = {};
+    for (const l of pcb.layers) {
+      const existing = prev.layerStates[l.technicalName];
+      layerStates[l.technicalName] = existing
+        ? { ...existing }
+        : { visible: l.visible, color: l.color, opacity: l.opacity };
+    }
+    this.pcbAppearance = { ...prev, layerStates };
+    this.persistAppearance();
+  }
+
+  persistAppearance(): void {
+    if (!this.projectId) return;
+    try {
+      localStorage.setItem(APPEARANCE_KEY(this.projectId), JSON.stringify(this.pcbAppearance));
+    } catch {}
+  }
+
+  setLayerVisible(tech: string, visible: boolean): void {
+    const cur = this.pcbAppearance.layerStates[tech];
+    if (!cur) return;
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      presetName: 'custom',
+      layerStates: { ...this.pcbAppearance.layerStates, [tech]: { ...cur, visible } },
+    };
+    this.persistAppearance();
+  }
+
+  setLayerColor(tech: string, color: string): void {
+    const cur = this.pcbAppearance.layerStates[tech];
+    if (!cur) return;
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      presetName: 'custom',
+      layerStates: { ...this.pcbAppearance.layerStates, [tech]: { ...cur, color } },
+    };
+    this.persistAppearance();
+  }
+
+  setLayerOpacity(tech: string, opacity: number): void {
+    const cur = this.pcbAppearance.layerStates[tech];
+    if (!cur) return;
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      presetName: 'custom',
+      layerStates: { ...this.pcbAppearance.layerStates, [tech]: { ...cur, opacity } },
+    };
+    this.persistAppearance();
+  }
+
+  toggleGroupVisibility(group: string): void {
+    const layers = this.pcbScene?.layers.filter((l) => l.group === group) ?? [];
+    if (!layers.length) return;
+    const allVisible = layers.every((l) => this.pcbAppearance.layerStates[l.technicalName]?.visible);
+    const layerStates = { ...this.pcbAppearance.layerStates };
+    for (const l of layers) {
+      const cur = layerStates[l.technicalName];
+      if (cur) layerStates[l.technicalName] = { ...cur, visible: !allVisible };
+    }
+    this.pcbAppearance = { ...this.pcbAppearance, presetName: 'custom', layerStates };
+    this.persistAppearance();
+  }
+
+  toggleGroupCollapsed(group: string): void {
+    const cur = !!this.pcbAppearance.collapsedGroups[group];
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      collapsedGroups: { ...this.pcbAppearance.collapsedGroups, [group]: !cur },
+    };
+    this.persistAppearance();
+  }
+
+  setObjectOpacity(key: keyof PcbAppearance['objectOpacity'], value: number): void {
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      presetName: 'custom',
+      objectOpacity: { ...this.pcbAppearance.objectOpacity, [key]: Math.max(0, Math.min(1, value)) },
+    };
+    this.persistAppearance();
+  }
+
+  setFilter(key: keyof PcbAppearance['filters'], value: boolean): void {
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      filters: { ...this.pcbAppearance.filters, [key]: value },
+    };
+    this.persistAppearance();
+  }
+
+  setZoneMode(mode: PcbAppearance['zoneMode']): void {
+    this.pcbAppearance = { ...this.pcbAppearance, zoneMode: mode };
+    this.persistAppearance();
+  }
+
+  setActiveSide(side: 'top' | 'bottom'): void {
+    this.pcbAppearance = { ...this.pcbAppearance, activeSide: side };
+    this.persistAppearance();
+  }
+
+  setMirror(mirror: boolean): void {
+    this.pcbAppearance = { ...this.pcbAppearance, mirror };
+    this.persistAppearance();
+  }
+
+  setHighContrast(highContrast: boolean): void {
+    this.pcbAppearance = { ...this.pcbAppearance, highContrast };
+    this.persistAppearance();
+  }
+
+  setShowRatsnest(show: boolean): void {
+    this.pcbAppearance = { ...this.pcbAppearance, showRatsnest: show };
+    this.persistAppearance();
+  }
+
+  applyPreset(presetId: string): void {
+    if (!this.pcbScene) return;
+    this.pcbAppearance = applyBuiltinPreset(presetId, this.pcbScene.layers, this.pcbAppearance);
+    this.persistAppearance();
+  }
+
+  saveUserPreset(name: string): void {
+    const clean = name.trim();
+    if (!clean) return;
+    const preset: SavedPreset = {
+      name: clean,
+      layerStates: JSON.parse(JSON.stringify(this.pcbAppearance.layerStates)),
+      objectOpacity: { ...this.pcbAppearance.objectOpacity },
+      filters: { ...this.pcbAppearance.filters },
+      zoneMode: this.pcbAppearance.zoneMode,
+      activeSide: this.pcbAppearance.activeSide,
+      mirror: this.pcbAppearance.mirror,
+      highContrast: this.pcbAppearance.highContrast,
+    };
+    this.userPresets = { ...this.userPresets, [clean]: preset };
+    try {
+      localStorage.setItem(PRESETS_KEY, JSON.stringify(this.userPresets));
+    } catch {}
+    this.pcbAppearance = { ...this.pcbAppearance, presetName: clean };
+    this.persistAppearance();
+    this.showToast(`Saved preset “${clean}”`, 'info');
+  }
+
+  applyUserPreset(name: string): void {
+    const preset = this.userPresets[name];
+    if (!preset) return;
+    const layerStates: Record<string, LayerState> = { ...this.pcbAppearance.layerStates };
+    for (const [tech, state] of Object.entries(preset.layerStates)) {
+      if (layerStates[tech]) layerStates[tech] = { ...state };
+    }
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      layerStates,
+      objectOpacity: { ...this.pcbAppearance.objectOpacity, ...preset.objectOpacity },
+      filters: { ...this.pcbAppearance.filters, ...preset.filters },
+      zoneMode: preset.zoneMode,
+      activeSide: preset.activeSide,
+      mirror: preset.mirror,
+      highContrast: preset.highContrast,
+      presetName: name,
+    };
+    this.persistAppearance();
+  }
+
+  deleteUserPreset(name: string): void {
+    const next = { ...this.userPresets };
+    delete next[name];
+    this.userPresets = next;
+    try {
+      localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+    } catch {}
+    if (this.pcbAppearance.presetName === name) {
+      this.pcbAppearance = { ...this.pcbAppearance, presetName: 'custom' };
+    }
+  }
+
+  exportUserPresetsJson(): string {
+    return JSON.stringify(this.userPresets, null, 2);
+  }
+
+  importUserPresetsJson(json: string): boolean {
+    try {
+      const parsed = JSON.parse(json);
+      if (!parsed || typeof parsed !== 'object') return false;
+      const next = { ...this.userPresets, ...(parsed as Record<string, SavedPreset>) };
+      this.userPresets = next;
+      localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+      this.showToast('Presets imported', 'info');
+      return true;
+    } catch {
+      this.showToast('Invalid preset JSON', 'error');
+      return false;
+    }
+  }
+
+  // --- view / navigation ---------------------------------------------
+  setViewMode(mode: 'schematic' | 'split' | 'pcb'): void {
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    if (mode !== 'split') this.activePane = mode;
+    this.syncUrl();
+  }
+
+  setSplitOrientation(o: 'vertical' | 'horizontal'): void {
+    this.splitOrientation = o;
+  }
+
+  setActivePane(pane: 'schematic' | 'pcb'): void {
+    this.activePane = pane;
+  }
+
+  setUnits(units: 'mm' | 'mil'): void {
+    this.units = units;
+  }
+
+  toggleSidebar(side: 'left' | 'right'): void {
+    if (side === 'left') this.sidebarLeft = !this.sidebarLeft;
+    else this.sidebarRight = !this.sidebarRight;
+  }
+
+  syncUrl(): void {
+    const params = new URLSearchParams(window.location.search);
+    if (this.projectId) params.set('project', this.projectId);
+    params.set('view', this.viewMode);
+    if (this.sheetId && this.schScene) params.set('sheet', this.sheetId);
+    else params.delete('sheet');
+    const themeParam = params.get('theme');
+    if (themeParam) params.delete('theme');
+    if (this.highlighted.length) {
+      params.set('net', this.highlighted[0].name);
+    } else {
+      params.delete('net');
+    }
+    const url = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(null, '', url);
+  }
+
+  // --- highlight / selection -----------------------------------------
+  private linkEntryForSch(netId: number | null, netName: string | null): LinkNet | undefined {
+    if (!this.linkMap) return undefined;
+    const entries = Object.values(this.linkMap.nets);
+    return (
+      (netId != null ? entries.find((n) => n.schematicNetId === netId) : undefined) ||
+      (netName ? entries.find((n) => n.schematicName === netName) : undefined)
+    );
+  }
+
+  private linkEntryForPcb(netId: number | null, netName: string | null): LinkNet | undefined {
+    if (!this.linkMap) return undefined;
+    const entries = Object.values(this.linkMap.nets);
+    return (
+      (netId != null ? entries.find((n) => n.pcbNetId === netId) : undefined) ||
+      (netName ? entries.find((n) => n.pcbName === netName) : undefined)
+    );
+  }
+
+  private addHighlightEntry(entry: Omit<HighlightEntry, 'color' | 'hex'>): void {
+    if (this.highlighted.some((h) => h.key === entry.key)) return;
+    const color = colorForNet(this.highlighted.length);
+    this.highlighted = [...this.highlighted, { ...entry, color: color.hex, hex: color.hex }];
+  }
+
+  toggleSchNet(netId: number | null, netName: string | null, additive = false): void {
+    if (netId == null && !netName) return;
+    const link = this.linkEntryForSch(netId, netName);
+    const key = link?.schematicName || link?.pcbName || netName || `sch:${netId}`;
+    const existing = this.highlighted.find((h) => h.key === key);
+    if (additive) {
+      if (existing) {
+        this.highlighted = this.highlighted.filter((h) => h.key !== key);
+        return;
+      }
+    } else {
+      if (this.highlighted.length === 1 && this.highlighted[0].key === key) {
+        // Clicking the same sole net keeps it highlighted.
+        return;
+      }
+      this.highlighted = [];
+    }
+    this.addHighlightEntry({
+      key,
+      name: (link?.schematicName || netName || key) as string,
+      schId: link?.schematicNetId ?? netId,
+      pcbId: link?.pcbNetId ?? null,
+    });
+    this.syncUrl();
+  }
+
+  togglePcbNet(netId: number | null, netName: string | null, additive = false): void {
+    if (netId == null && !netName) return;
+    const link = this.linkEntryForPcb(netId, netName);
+    const key = link?.schematicName || link?.pcbName || netName || `pcb:${netId}`;
+    const existing = this.highlighted.find((h) => h.key === key);
+    if (additive) {
+      if (existing) {
+        this.highlighted = this.highlighted.filter((h) => h.key !== key);
+        return;
+      }
+    } else {
+      if (this.highlighted.length === 1 && this.highlighted[0].key === key) {
+        return;
+      }
+      this.highlighted = [];
+    }
+    this.addHighlightEntry({
+      key,
+      name: (link?.schematicName || link?.pcbName || netName || key) as string,
+      schId: link?.schematicNetId ?? null,
+      pcbId: link?.pcbNetId ?? netId,
+    });
+    this.syncUrl();
+  }
+
+  reconcileHighlights(): void {
+    if (!this.highlighted.length) return;
+    const next: HighlightEntry[] = [];
+    for (const h of this.highlighted) {
+      let link: LinkNet | undefined;
+      if (this.linkMap) {
+        const entries = Object.values(this.linkMap.nets);
+        link =
+          (h.schId != null ? entries.find((n) => n.schematicNetId === h.schId) : undefined) ||
+          (h.pcbId != null ? entries.find((n) => n.pcbNetId === h.pcbId) : undefined) ||
+          entries.find((n) => n.schematicName === h.name || n.pcbName === h.name);
+      }
+      const schExists =
+        h.schId != null
+          ? !!this.schScene?.nets.some((n) => n.id === h.schId)
+          : !!this.schScene?.nets.some((n) => n.name === h.name);
+      const pcbExists =
+        h.pcbId != null
+          ? !!this.pcbScene?.nets.some((n) => n.id === h.pcbId)
+          : !!this.pcbScene?.nets.some((n) => n.name === h.name);
+      if (!schExists && !pcbExists && (this.schScene || this.pcbScene)) {
+        continue;
+      }
+      next.push({
+        ...h,
+        key: link?.schematicName || link?.pcbName || h.key,
+        schId: link?.schematicNetId ?? (schExists ? h.schId : null),
+        pcbId: link?.pcbNetId ?? (pcbExists ? h.pcbId : null),
+      });
+    }
+    this.highlighted = next;
+    this.syncUrl();
+  }
+
+  highlightByName(name: string, replace = true): void {
+    const schNet = this.schScene?.nets.find((n) => n.name === name);
+    const pcbNet = this.pcbScene?.nets.find((n) => n.name === name);
+    if (schNet) this.toggleSchNet(schNet.id, schNet.name, !replace);
+    else if (pcbNet) this.togglePcbNet(pcbNet.id, pcbNet.name, !replace);
+    else if (this.highlighted.length) this.showToast(`Net “${name}” not found in this revision`, 'warn');
+  }
+
+  clearHighlights(): void {
+    this.highlighted = [];
+    this.syncUrl();
+  }
+
+  removeHighlight(key: string): void {
+    this.highlighted = this.highlighted.filter((h) => h.key !== key);
+    this.syncUrl();
+  }
+
+  fitHighlight(): void {
+    window.dispatchEvent(new CustomEvent('kv-fit-highlight'));
+  }
+
+  fitAll(): void {
+    window.dispatchEvent(new CustomEvent('kv-fit-all'));
+  }
+
+  // --- hits from panes ------------------------------------------------
+  selectSymbol(sym: SchematicSymbol): void {
+    this.selectedRef = sym.ref || '';
+    this.selection = {
+      pane: 'schematic',
+      kind: 'symbol',
+      title: sym.ref || sym.value || 'Symbol',
+      ref: sym.ref,
+      value: sym.value,
+      footprint: sym.footprint,
+      libId: sym.libId,
+      netName: sym.netName,
+      properties: sym.properties,
+      dnp: sym.dnp,
+      pins: sym.pins.filter((p) => p.name || p.number).map((p) => ({ ref: sym.ref, pin: p.number, name: p.name })),
+    };
+    this.rightTab = 'inspector';
+    this.syncUrl();
+  }
+
+  selectFootprintByRef(ref: string): void {
+    const fp = this.pcbScene?.footprints.find((f) => f.ref === ref);
+    if (!fp) {
+      // Still allow selecting schematic ref if board hasn't one.
+      this.selectedRef = ref;
+      const sym = this.schScene?.symbols.find((s) => s.ref === ref);
+      if (sym) this.selectSymbol(sym);
+      return;
+    }
+    this.selectFootprint(fp);
+  }
+
+  selectFootprint(fp: PcbFootprint): void {
+    this.selectedRef = fp.ref;
+    const sym = this.schScene?.symbols.find((s) => s.ref === fp.ref);
+    const props = { ...(sym?.properties ?? {}), ...fp.properties };
+    this.selection = {
+      pane: 'pcb',
+      kind: 'footprint',
+      title: fp.ref || fp.value || 'Footprint',
+      ref: fp.ref,
+      value: fp.value || sym?.value || '',
+      footprint: fp.libName,
+      libId: sym?.libId ?? fp.libName,
+      properties: props,
+      dnp: fp.dnp || !!sym?.dnp,
+      x: fp.x,
+      y: fp.y,
+      layer: fp.layer,
+    };
+    this.rightTab = 'inspector';
+    this.syncUrl();
+  }
+
+  selectNet(pane: 'schematic' | 'pcb', netId: number | null, netName: string | null, ref?: string): void {
+    const schNet = (netId != null ? this.schScene?.nets.find((n) => n.id === netId) : undefined) || this.schScene?.nets.find((n) => n.name === netName);
+    const pcbNet = (netId != null && pane === 'pcb' ? this.pcbScene?.nets.find((n) => n.id === netId) : undefined) || this.pcbScene?.nets.find((n) => n.name === netName);
+    const link = pane === 'pcb' ? this.linkEntryForPcb(netId, netName) : this.linkEntryForSch(netId, netName);
+    const name = netName || schNet?.name || pcbNet?.name || link?.schematicName || link?.pcbName || 'Net';
+    this.selection = {
+      pane,
+      kind: 'net',
+      title: name,
+      ref: ref || undefined,
+      netName: name,
+      netId: pane === 'schematic' ? (schNet?.id ?? netId) : (pcbNet?.id ?? netId),
+      netClass: pcbNet?.class || schNet?.class,
+      routedLength: pcbNet?.length,
+      layers: pcbNet?.layers,
+      trackCount: pcbNet?.trackCount,
+      viaCount: pcbNet?.viaCount,
+      properties: {
+        pins: String(pcbNet?.pinCount ?? schNet?.pinCount ?? ''),
+        schematicNet: link?.schematicName || '—',
+        pcbNet: link?.pcbName || '—',
+        match: link?.matchBy
+          ? link.matchBy === 'pins'
+            ? 'matched by pins'
+            : link.matchBy === 'normalized'
+              ? 'matched by name (normalized)'
+              : 'matched by name'
+          : 'not linked',
+      },
+    };
+    this.rightTab = 'inspector';
+  }
+
+  handleSchematicHit(hit: any, additive: boolean): void {
+    if (!hit) {
+      if (!additive) {
+        this.clearHighlights();
+        this.selection = null;
+        this.selectedRef = '';
+      }
+      return;
+    }
+    if (hit.kind === 'sheet' && hit.target) {
+      this.loadSheet(hit.target);
+      return;
+    }
+    if (hit.kind === 'symbol' && hit.symbol) {
+      this.selectSymbol(hit.symbol);
+      return;
+    }
+    if (hit.kind === 'text' && hit.ref) {
+      this.selectFootprintByRef(hit.ref);
+      return;
+    }
+    if (hit.kind === 'sheetpin' && hit.netId == null && hit.target) {
+      this.loadSheet(hit.target);
+      return;
+    }
+    if (hit.kind === 'pin' && hit.netId == null && hit.symbol) {
+      this.selectSymbol(hit.symbol);
+      return;
+    }
+    if (hit.netId != null || hit.netName) {
+      this.toggleSchNet(hit.netId ?? null, hit.netName ?? null, additive);
+      this.selectNet('schematic', hit.netId ?? null, hit.netName ?? null, hit.ref);
+      if (hit.ref) this.selectedRef = hit.ref;
+      return;
+    }
+    if (!additive) {
+      this.clearHighlights();
+      this.selection = null;
+    }
+  }
+
+  handlePcbHit(hit: any, additive: boolean): void {
+    if (!hit) {
+      if (!additive) {
+        this.clearHighlights();
+        this.selection = null;
+        this.selectedRef = '';
+      }
+      return;
+    }
+    if (hit.kind === 'text') {
+      if (hit.ref) this.selectFootprintByRef(hit.ref);
+      return;
+    }
+    if (hit.kind === 'footprint' && hit.ref) {
+      if (hit.netId != null || hit.netName) {
+        this.togglePcbNet(hit.netId ?? null, hit.netName ?? null, additive);
+        this.selectNet('pcb', hit.netId ?? null, hit.netName ?? null, hit.ref);
+      }
+      this.selectedRef = hit.ref;
+      return;
+    }
+    if (hit.netId != null || hit.netName) {
+      this.togglePcbNet(hit.netId ?? null, hit.netName ?? null, additive);
+      this.selectNet('pcb', hit.netId ?? null, hit.netName ?? null, hit.ref);
+      if (hit.ref) this.selectedRef = hit.ref;
+      return;
+    }
+    if (!additive) {
+      this.clearHighlights();
+      this.selection = null;
+    }
+  }
+
+  updateHover(info: HoverInfo | null): void {
+    this.hover = info;
+  }
+
+  // --- BOM / stackup lazy load ---------------------------------------
+  openRightTab(tab: 'nets' | 'inspector' | 'bom' | 'stackup'): void {
+    this.rightTab = tab;
+    if (tab === 'bom') this.loadBom();
+    if (tab === 'stackup') this.loadStackup();
+  }
+
+  get sheetById(): (id: string) => ProjectDetail['sheets'][number] | undefined {
+    return (id) => this.project?.sheets.find((s) => s.id === id);
+  }
+}
+
+export const app = new AppState();

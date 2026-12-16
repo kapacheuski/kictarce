@@ -1,0 +1,42 @@
+{
+  "board": {
+    "design_settings": {}
+  },
+  "meta": {
+    "filename": "minimal.kicad_pro",
+    "version": 3
+  },
+  "net_settings": {
+    "classes": [
+      {
+        "name": "Default",
+        "priority": 2147483647,
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.2,
+        "wire_width": 6
+      },
+      {
+        "name": "Power",
+        "priority": 0,
+        "schematic_color": "rgb(255, 120, 90)",
+        "pcb_color": "rgb(255, 120, 90)",
+        "track_width": 0.4,
+        "wire_width": 8
+      }
+    ],
+    "meta": {
+      "version": 5
+    },
+    "net_colors": {
+      "GND": "rgb(0, 255, 0)",
+      "SIG": "rgb(90, 180, 255)"
+    },
+    "netclass_patterns": [
+      {
+        "netclass": "Power",
+        "pattern": "GND"
+      }
+    ]
+  }
+}
