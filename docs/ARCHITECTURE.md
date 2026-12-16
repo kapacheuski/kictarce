@@ -74,9 +74,25 @@ Separate metadata from hot arrays:
   "nets": [
     {"id": 1, "name": "GND", "kind": "power", "netlistName": "GND"}
   ],
-  "layers": [
-    {"id": "F.Cu", "name": "F.Cu", "color": "#c83434", "type": "copper"}
+  "variants": [
+    {"id": "default", "name": "Default", "dnp": []}
   ],
+  "netClasses": [
+    {"name": "Default", "color": "#4aa3ff", "lineWidth": 0, "priority": 0}
+  ],
+  "layers": [
+    {"id": "F.Cu", "name": "Top", "technicalName": "F.Cu",
+     "group": "copper", "color": "#c83434", "opacity": 1.0,
+     "visible": true, "order": 10}
+  ],
+  "appearance": {
+    "objectOpacity": {"tracks": 1.0, "vias": 1.0, "pads": 1.0, "zones": 0.6},
+    "filters": {"references": true, "values": true, "footprintText": true,
+                "hiddenText": false, "padNumbers": true, "padNetNames": false,
+                "trackNetNames": false},
+    "zoneMode": "filled",
+    "showRatsnest": true
+  },
   "primitives": {
     "wires": [[x,y,x,y,…]],
     "polylines": [[x,y,…]],
@@ -121,19 +137,80 @@ Optional flags allow hiding DNP/unconnected items or filtering by layer/net.
   O(log n) instead of scanning every item.
 - Render quality: antialiased lines, optional grid/subpixel tuning, map
   clamps, high-DPI support.
+- Progressive scene loading for large boards (stream body/outline first, then
+  rest of primitives; show compact stage progress) — P1.
+
+### Theming and appearance model
+
+Themes are **client-owned tokens**, not baked into scene geometry. The server
+supplies default layer colors, names, groups, netclass styles and object
+types; the browser applies the active theme, user overrides, layer visibility,
+opacity, filters and presets on top.
+
+- **Token sets:** CSS variables for chrome and canvas tokens (`--canvas`,
+  `--substrate`, `--canvas-fg`, `--grid-minor`, `--grid-major`, `--accent`,
+  `--selection`, `--finding-error/warning/info`, `--highlight-*`). Schematic,
+  PCB and 3D renderers read the same palette so a theme switch updates every
+  view at once.
+- **Theme resolution order:** URL `?theme=` override → user selected theme →
+  system `prefers-color-scheme` → dark default. Theme is stored before first
+  paint (inline bootstrap script or SSR attribute) to avoid a flash.
+- **Themes:** built-in light/dark/KiCad-like/high-contrast/colorblind-safe
+  sets, later custom JSON themes with import/export and live preview.
+- **PCB layer model:** layers carry `id`, `technicalName`, `name` (custom KiCad
+  layer name when present), `group`, default `color`, `order` and `type`.
+  The appearance panel edits a per-board **layer state**:
+  `{visible, color, opacity, active}` per layer, object opacity for
+  tracks/vias/pads/zones, and text/net-name visibility filters. Effective
+  opacity is `layer.opacity × objectOpacity[type]` (matching KiCad's
+  multiplied opacity). Layer order/render order and active side are computed
+  client-side; `renderState` changes never trigger a server parse.
+- **Presets:** built-in presets are code-defined layer/filter/opacity states
+  (Top, Bottom, All copper, Outer copper, Inner copper, Drawings, Front
+  assembly, Usual, Show all, Hide all). User presets serialize the full
+  appearance state (visibility, colors, opacity, filters, order) to JSON,
+  stored in browser storage, optionally synced per user/project later.
+- **Schematic styling:** items carry explicit color/width/line-style overrides
+  from the file; otherwise the renderer resolves the project netclass by
+  priority (netclass flags, explicit assignment, patterns, default). KiCad 10
+  hop-over crossings are geometry computed from junction connectivity and
+  drawn as arcs, not as separate authored primitives.
+- **Motion and accessibility:** selection/highlight transitions use ~120 ms
+  fades; `prefers-reduced-motion` renders immediately. Palettes never rely on
+  color alone; high-contrast outline modes and optional focus fade intensity
+  are user settings.
+- **Per-project/board memory:** camera, split divider, active pane, layer
+  state, side/mirror, selected refs/nets, highlighted net set, grid/ratsnest
+  and variant persist in browser storage keyed by project/board, with URL
+  state taking precedence for shared links.
 
 ### Net interaction
 
 - Click event → world point via `camera.screen_to_world`.
+- Hover queries the spatial index within a screen-space tolerance (8–12 px)
+  and previews the target with a soft halo; clicking selects it.
 - Query spatial index for nearest wire segment/label/pin within a screen-
   space tolerance (e.g. 8–12 px), independent of zoom.
 - Server-scene `netGraph` returns a net ID; client asks/paints all items with
   that net ID on the overlay:
-  - wires/polylines: bright outline/glow;
+  - wires/polylines: bright outline/glow in the net color;
   - labels: rounded highlight behind the text;
-  - pins/pads/vias: ring marker and optional tooltip `REF.pin (net)`.
-- Keep highlight state in URL and store; survives live scene refresh if net
-  still exists. `Esc` clears.
+  - pins/pads/vias: ring marker and optional tooltip `REF.pin (net)`;
+  - non-selected objects fade (default ~35–45% opacity, desaturated option)
+    instead of disappearing; hover never causes focus fade.
+- **Highlighted set:** maintain a set of net IDs/names (shift-click adds or
+  removes; panel/list multi-select). A Highlighted bar lists chips with fit
+  and clear; `Esc` clears in stages (selection, highlight, mode). Highlight
+  geometry is computed once per net and reused across split panes.
+- Schematic highlights propagate across all sheets carrying the net; sheet
+  tree rows receive an indicator dot. PCB highlight can optionally isolate
+  the net or show only layers the net uses.
+- Selection and highlight are semantic state (net name, ref, item UUIDs), not
+  screen coordinates, so they survive zoom, pane changes, live scene refresh
+  and (when mapped) schematic ↔ PCB ↔ BOM switches. Deep links serialize the
+  active tab/sheet/refs/nets/region/side/mirror/layer/preset/theme/variant.
+- `Esc` clears; missing targets after an update clear gracefully with a
+  non-blocking toast.
 
 ### Schematic vs PCB modes
 
@@ -227,6 +304,54 @@ so they do **not** share a geometric camera; they share **semantic state**:
   than silently linking different nets.
 - Updating one pane (e.g. `.kicad_sch` save) keeps the other pane usable and
   updates the shared link map before applying highlights.
+
+## Modern data views
+
+These share the scene/net/link-map data and the selection store rather than
+re-parsing files in the browser:
+
+- **Inspector:** client-side view of scene item metadata plus link-map data;
+  no extra parse for basic properties.
+- **Nets panel:** derived from scene `nets` + routing stats (track length per
+  net, layers used, via count) computed during PCB parsing and cached with the
+  scene.
+- **Variants and BOM:** server resolves KiCad 10 design variants, DNP/BOM
+  flags and component fields into a compact variant/BOM payload. Variant
+  choice is client state; effective visibility updates without reparsing.
+- **Stackup:** parsed board setup/stackup metadata exposed as a dedicated
+  scene section, rendered as a cross-section in the UI.
+- **ERC/DRC findings:** cached `kicad-cli` JSON reports normalized to
+  findings `{id, severity, rule, message, file, sheet/position, itemRefs,
+  fingerprint}`. Markers rendered on the overlay; clicking focuses/zooms;
+  findings survive scene updates by fingerprint.
+- **Measurement and insets:** pure client-side tools over the scene geometry
+  and spatial index. Snapping prefers pad/via center, then nearby pad/via/
+  track end/edge corner, then nearest point on track/edge. Insets open a
+  second lightweight viewport controller sharing the same scene buffers and
+  selection store (capped, LRU-closed, with source pin/pad connector lines).
+- **3D (P2):** server or client converts board + STEP/GLB models into a mesh
+  descriptor/artifact; 3D pane reads the same theme, variant, net highlight
+  and layer visibility, supports stackup separation and net X-ray/isolate.
+- **Revision comparison (P2):** server composes semantic diffs per revision
+  pair (components, nets, rules, layout/docs, BOM, stackup, fab) so the client
+  can render a review queue and composite/side-by-side/old-new views without
+  recomputing connectivity.
+
+## Performance and progressive loading
+
+- Scene geometry is stored in typed arrays; GPU buffers are built once per
+  scene and kept across pan/zoom/layer changes.
+- Layer visibility, color, opacity, filters and presets are uniform/attribute
+  updates in the renderer, not buffer rebuilds.
+- Text uses a cached glyph atlas bucketed by font size; schematic text is not
+  DOM nodes.
+- For very large boards (P1), scenes can stream in stages/facets: outline and
+  body first, then primitives/footprints/findings; the client shows stage
+  progress and keeps the last complete revision interactive.
+- Target 60 fps on typical laptops for 100k+ primitives, 120 fps on capable
+  GPUs for dense multi-layer boards; highlight updates < 100 ms.
+- Static assets long-cached with hashed names; scenes versioned by hash with
+  ETag; live scenes `no-store` while SSE is active.
 
 ## Realtime pipeline
 

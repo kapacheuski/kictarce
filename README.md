@@ -22,16 +22,19 @@ receiver in `uls-aihw/`.
 ## Documents
 
 - [`docs/PLAN.md`](docs/PLAN.md) — product requirements, features and phased roadmap
+- [`docs/MODERN-FEATURES.md`](docs/MODERN-FEATURES.md) — researched feature catalog: themes, layer transparency/presets, focus fade, search, 3D, review tools and sources
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — components, data model and rendering design
 - [`docs/REALTIME.md`](docs/REALTIME.md) — file watching, cache invalidation and live update protocol
 - [`docs/API.md`](docs/API.md) — draft HTTP, scene and event API
 
 ## First milestone
 
-Open `uls-aihw/ulspcba-pc-g3-rx/` in the browser, pan/zoom at the cursor,
-click a wire or label on the schematic to highlight its complete net, show
-the schematic and PCB side-by-side with synchronized net/component selection,
-and see both panes update automatically when files change on disk.
+Open `uls-aihw/ulspcba-pc-g3-rx/` in the browser with modern light/dark
+theming, pan/zoom at the cursor, tune PCB layers with transparency, presets
+and visibility filters, click a wire or label on the schematic to highlight
+its complete net across sheets, show the schematic and PCB side-by-side with
+synchronized net/component selection, and see both panes update automatically
+when files change on disk.
 
 ## Why this repository exists
 

@@ -14,8 +14,20 @@ if the viewer is exposed beyond the internal network.
 | `GET` | `/api/projects/{id}/scenes/{file}` | Normalized scene JSON (or binary scene in later version) |
 | `GET` | `/api/projects/{id}/nets` | Optional flat net index for search |
 | `GET` | `/api/projects/{id}/link-map` | Synchronized schematic ↔ PCB ref/net map at a revision |
-| `GET` | `/api/projects/{id}/bom` | Optional BOM view derived from schematic/PCB |
+| `GET` | `/api/projects/{id}/variants` | KiCad 10 design variants with DNP/BOM overrides |
+| `GET` | `/api/projects/{id}/bom?rev=&variant=` | BOM view derived from schematic/PCB and variant |
+| `GET` | `/api/projects/{id}/stackup` | Layer stackup, thickness, materials, finish and rules |
+| `GET` | `/api/projects/{id}/checks` | Cached normalized ERC/DRC findings (severity, rule, target, fingerprint) |
 | `GET` | `/api/events?projects=…` | SSE stream of updates |
+
+Revision/history and review endpoints are P2 and listed at the bottom.
+
+Theme, layer presets, layer visibility/opacity, filters and view state are
+**client-side** appearance state (browser storage; URL overrides for shared
+links). They do not require server endpoints for P0/P1. The server supplies
+design defaults in the scene (layer groups/names/colors/types, netclass
+styles, object filters defaults) so a fresh client renders correctly without
+a local preset.
 
 Project `id` is a path-safe identifier such as `uls-aihw/ulspcba-pc-g3-rx`
 or a configured alias. Server maps it to a directory under allowed roots;
@@ -41,8 +53,8 @@ never accepts arbitrary filesystem paths.
 ## Scene
 
 Response headers: `ETag` = scene hash, `Cache-Control: private, no-store`
-while live-updating (or `max-age=0, must-revalidate`). Query parameter `?rev=`
-may pin a revision.
+while live-updating (or `max-age=0, must-revalidate`). Query parameters `?rev=`
+pin a revision; `?variant=` selects design variant for DNP/BOM state.
 
 Scene fields as in [`ARCHITECTURE.md`](ARCHITECTURE.md#scene-format-draft).
 For schematic sheets, include:
@@ -55,11 +67,17 @@ For schematic sheets, include:
 
 For PCB:
 
-- layer table with colors, types and visibility defaults;
+- layer table with colors, types, groups, custom names, order and visibility
+  defaults; `appearance` block with object opacity and visibility-filter
+  defaults; zone display defaults (zones translucent); board body from
+  `Edge.Cuts` with cutouts;
 - footprints with reference/value/position/rotation/layer and pads;
-- tracks/arcs/vias/zones/filled polygons with net IDs;
-- `nets` table indexed by ID with names;
-- optional DRC markers from cached `kicad-cli` reports.
+- tracks/arcs/vias/zones/filled polygons with net IDs, plus per-net routing
+  stats (track length, layers used, track/via counts);
+- `nets` table indexed by ID with names, net classes and netclass color/width;
+- `variants` table and variant/DNP flags on components;
+- optional DRC markers from cached `kicad-cli` reports (or separate
+  `/checks` endpoint).
 
 ## Link map for synchronized split view
 
@@ -94,6 +112,34 @@ The browser uses this map for clicking/highlighting in either pane. If
 and avoid selecting against a wrong net. When schematic and PCB have different
 file revisions, include their hashes (or scene `version`s) in the response.
 
+## Modern data views
+
+`GET /api/projects/{id}/bom?rev=&variant=` returns rows with reference,
+value, footprint, quantity, DNP/BOM flags, custom fields and optional datasheet
+URLs.
+
+`GET /api/projects/{id}/stackup` returns the parsed board stackup: copper
+layers, dielectric layers with thickness/material, total thickness, finish,
+via counts and design rules.
+
+`GET /api/projects/{id}/checks` returns normalized findings:
+
+```json
+{
+  "revision": 42,
+  "erc": [{"id": "…", "severity": "warning", "rule": "…", "message": "…",
+           "sheet": "ir_amp", "x": 120.5, "y": 44.0, "refs": ["U7"],
+           "fingerprint": "…"}],
+  "drc": [{"id": "…", "severity": "error", "rule": "…", "message": "…",
+           "layer": "F.Cu", "x": 71.2, "y": 18.3, "refs": ["C12"],
+           "fingerprint": "…"}]
+}
+```
+
+Findings are cached by revision and refreshed when files change; the browser
+maps `sheet`/`x`/`y` or `layer`/`x`/`y` to scene markers and focuses them on
+click.
+
 ## Events (SSE)
 
 ```http
@@ -120,9 +166,17 @@ Use standard HTTP statuses with JSON body:
 - `422` scene parse error details (file, message, line/column if available)
 - `503` parser busy temporarily
 
-## Future endpoints (not in P0)
+## P1/P2 endpoints
 
-- `POST /api/projects/{id}/annotations` for comments — requires auth and
-  persistence; not part of read-only viewer baseline.
-- `GET /api/projects/{id}/diff?from=…&to=…` for revision comparison.
-- WebSocket `/ws/presence` for live cursors/comments.
+- `GET /api/projects/{id}/revisions` — available commits/tags with metadata
+  and cached scene availability.
+- `GET /api/projects/{id}/diff?from=…&to=…&domain=sch|pcb|bom|stackup|fab` —
+  semantic revision comparison for the review queue.
+- `GET /api/projects/{id}/export?view=…&format=svg|png|pdf` — render/export
+  current view or derive an export asset.
+- `POST /api/projects/{id}/annotations` and comment threads — comments live
+  outside KiCad files; requires auth and persistence (P2). Optional
+  GitHub/GitLab issue sync.
+- `GET /api/projects/{id}/comments` — list/filter review threads; updates
+  delivered live.
+- WebSocket `/ws/presence` for live cursors/selection presence (P2).
