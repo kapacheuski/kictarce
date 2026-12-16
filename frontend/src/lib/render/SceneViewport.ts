@@ -25,6 +25,7 @@ export interface ViewportState {
   resolvedTheme: ResolvedTheme;
   highlighted: HighlightEntry[];
   selectedRef: string;
+  dimStrength: number;
   pcbAppearance?: PcbAppearance;
 }
 
@@ -135,7 +136,9 @@ function makeText(
   const t = new Text({ text, style });
   t.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
   if (opts.rotation) t.rotation = opts.rotation;
-  const scale = Math.max(0.01, sizeMm * TEXT_SIZE_RATIO);
+  // Do not clamp this to 0.01: tiny track/property labels must be allowed to
+  // shrink to their true world size (0.7 × track width).
+  const scale = Math.max(1e-5, sizeMm * TEXT_SIZE_RATIO);
   t.scale.set(scale, scale);
   return t;
 }
@@ -869,7 +872,11 @@ export class SceneViewport {
       return;
     }
     const theme = this.lastState.theme;
-    const veilAlpha = clamp(1 - theme.dimAlpha, 0.05, 0.96);
+    const veilAlpha = clamp(this.lastState.dimStrength ?? 0.66, 0, 0.96);
+    if (veilAlpha <= 0.001) {
+      this.dimVeil.visible = false;
+      return;
+    }
     this.dimVeil.rect(0, 0, this.width, this.height).fill({ color: hexToNum(theme.canvasBg), alpha: veilAlpha });
     this.dimVeil.visible = true;
   }

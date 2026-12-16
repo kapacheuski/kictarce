@@ -106,9 +106,11 @@ available, and is skipped otherwise. The viewer runtime itself does not need
   its full net across schematic and PCB; highlighted net chips with Fit/Clear;
   per-net color; hover readout with coordinates and net name. Highlighted
   copper uses thin bright outlines with a clean screen-space focus veil (no
-  alpha-overlap dark spots at wire bends or junctions); net names appear as
-  small text along highlighted tracks, and track net names can also be shown
-  on the active copper layer across the board once zoomed in enough (toggle in
+  alpha-overlap dark spots at wire bends or junctions; veil strength is
+  adjustable with the **Dim** slider in the toolbar); net names appear as small
+  text sized to 70% of track width along highlighted tracks (only on segments
+  long enough to fit the text), and track net names can also be shown on the
+  active copper layer across the board once zoomed in enough (toggle in
   Visibility filters → Track net names). Highlighted schematic labels use
   high-contrast pills.
 - **Synchronized split view:** side-by-side or stacked draggable divider,

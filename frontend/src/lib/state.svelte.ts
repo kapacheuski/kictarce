@@ -121,6 +121,8 @@ export class AppState {
   selection = $state<SelectionInfo | null>(null);
   hover = $state<HoverInfo | null>(null);
   units = $state<'mm' | 'mil'>('mm');
+  /** How much non-highlighted content is dimmed (veil opacity, 0..0.95). */
+  dimStrength = $state(0.66);
 
   // pcb appearance
   pcbAppearance = $state<PcbAppearance>(defaultAppearance(null));
@@ -144,6 +146,13 @@ export class AppState {
     const urlTheme = params.get('theme') as ThemeMode | null;
     this.themeMode = urlTheme && ['dark', 'light', 'system'].includes(urlTheme) ? urlTheme : savedTheme;
     this.resolvedTheme = applyTheme(this.themeMode);
+    try {
+      const savedDim = localStorage.getItem('kv-dim-strength');
+      if (savedDim != null) {
+        const val = Number(savedDim);
+        if (!Number.isNaN(val)) this.dimStrength = Math.max(0, Math.min(0.95, val));
+      }
+    } catch {}
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
       if (this.themeMode === 'system') {
         this.resolvedTheme = applyTheme('system');
@@ -699,6 +708,13 @@ export class AppState {
 
   setUnits(units: 'mm' | 'mil'): void {
     this.units = units;
+  }
+
+  setDimStrength(value: number): void {
+    this.dimStrength = Math.max(0, Math.min(0.95, value));
+    try {
+      localStorage.setItem('kv-dim-strength', String(this.dimStrength));
+    } catch {}
   }
 
   toggleSidebar(side: 'left' | 'right'): void {

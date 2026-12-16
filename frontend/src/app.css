@@ -483,6 +483,33 @@ input::placeholder {
   background: var(--hover);
   color: var(--text);
 }
+.dim-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 0 6px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.dim-control input[type='range'] {
+  width: 72px;
+  height: 14px;
+}
+.dim-control .dim-val {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--text-dim);
+  min-width: 30px;
+  text-align: right;
+}
 .mini-btn {
   display: inline-flex;
   align-items: center;

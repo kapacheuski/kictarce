@@ -25,6 +25,7 @@
       resolvedTheme: app.resolvedTheme,
       highlighted: app.highlighted.map((h) => ({ ...h })),
       selectedRef: app.selectedRef,
+      dimStrength: app.dimStrength,
       pcbAppearance: kind === 'pcb' ? JSON.parse(JSON.stringify(app.pcbAppearance)) : undefined,
     };
   }

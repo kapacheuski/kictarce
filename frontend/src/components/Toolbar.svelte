@@ -72,6 +72,18 @@
         Click a wire, label, pin, track, pad or net to highlight it across both panes · Shift-click to add nets
       </span>
     {/if}
+    <label class="dim-control" title="Dimming of non-highlighted objects when a net is highlighted">
+      <span>Dim</span>
+      <input
+        type="range"
+        min="0"
+        max="90"
+        step="1"
+        value={Math.round(app.dimStrength * 100)}
+        oninput={(e) => app.setDimStrength(Number((e.currentTarget as HTMLInputElement).value) / 100)}
+      />
+      <span class="dim-val">{Math.round(app.dimStrength * 100)}%</span>
+    </label>
     {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
       <span class="mini-btn" style="margin-left:auto; color: var(--amber); border-color: rgba(241,184,91,.32);" title={mismatchTitle}>
         <Icon name="warning" size={12} />
