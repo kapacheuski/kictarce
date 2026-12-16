@@ -43,6 +43,27 @@ KiCad files.
 - Board bounds, layer legend, background/theme matching the UI.
 - Preserve highlight and camera when switching between schematic and PCB.
 
+**Synchronized PCB + schematic split view**
+
+- **Layout:** show schematic and PCB side by side (vertical split) or stacked
+  (horizontal split), with a draggable divider, independent pane zoom/pan and
+  a single-pane toggle. Each pane keeps its own cursor-centred zoom.
+- **Shared selection:** click a wire/label/pin/net in the schematic or a
+  track/via/zone/pad in the PCB → the same net highlights in **both** panes.
+  Clicking a symbol/footprint selects the same reference in both panes.
+- **Reveal in other pane:** selecting an item optionally pans the other pane
+  to its bounding box; if it was off-screen or on another sheet/page, zoom to
+  fit it. A toolbar toggle controls whether reveal is automatic.
+- **Net and component mapping:** schematic symbol instances are linked to PCB
+  footprints by reference/UUID; schematic nets are linked to PCB nets by
+  canonical net name, with a mismatch report when the schematic and PCB are
+  at different revisions (e.g. a partially updated board).
+- **Status bar:** shows what is selected, net name, reference, pane sync
+  state, and any unmatched schematic/PCB items.
+- **Realtime-safe:** live updates replace both scene buffers atomically at the
+  same revision; the camera, selected component and highlighted net survive
+  if the objects still exist.
+
 **Realtime**
 
 - Server watches project directories and rebuilt scenes on file changes.
@@ -61,7 +82,9 @@ KiCad files.
 
 - Repository and project browser: list all hardware repositories/projects.
 - Git-aware metadata: branch, commit, dirty state; link to commit.
-- Cross-probe between schematic and PCB by component/net.
+- Synchronized split-view enhancements: optional linked pan/zoom between an
+  already aligned schematic sheet and PCB view, hover cross-highlight, and
+  “find on sheet/board” from search results.
 - Position bookmarks and copyable deep links, e.g.
   `/p/uls-aihw/ulspcba-pc-g3-rx?sheet=root&net=SAI_SCK&x=...`.
 - Search across nets, references, values and footprints.
@@ -116,11 +139,13 @@ KiCad files.
 2. **Schematic MVP:** Svelte + WebGL/Canvas renderer, cursor zoom, net
    highlight, search, sheet tree.
 3. **PCB MVP:** layer stack, board primitives, footprints, net highlight.
-4. **Server realtime:** watchfiles watcher, versioned scenes, SSE updates,
-   state preservation, error handling.
-5. **Server browser:** project list, config, auth/VPN deployment, snapshots,
+4. **Synchronized split view:** side-by-side schematic + PCB workbench,
+   shared net/component selection, reveal-in-other-pane, link-map validation.
+5. **Server realtime:** watchfiles watcher, versioned scenes, SSE updates,
+   state preservation, error handling (both split panes stay in sync).
+6. **Server browser:** project list, config, auth/VPN deployment, snapshots,
    ERC/DRC overlay.
-6. **Pilot:** use on a real flight-hardware project, collect feedback, tighten
+7. **Pilot:** use on a real flight-hardware project, collect feedback, tighten
    performance and keyboard workflows.
 
 ## Open decisions

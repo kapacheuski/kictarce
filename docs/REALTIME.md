@@ -117,13 +117,21 @@ keeping them separate lets the UI show “updating…” while parsing.
 
 ### Client-side state preservation
 
-Store per viewer:
+Store per viewer / per pane:
 
-- current project, sheet if schematic, page/tab (schematic vs PCB)
-- camera `center`, `zoom`, rotation/flip
-- selected item UUID and selected net ID/name
+- current project, active pane(s), split orientation and divider position
+- schematic sheet/instance; PCB file for the synchronized split
+- camera `center`, `zoom`, rotation/flip for **each** pane
+- selected item UUID, selected ref and selected net ID/name
 - layer visibility/opacity, theme
 - search query/filter
+
+In synchronized split view, a project event may include both schematic and
+PCB scenes. Fetch and swap the changed pane's buffers atomically; then
+recompute/refresh the shared link map from the same `revision` before restoring
+selection and highlight in both panes. If only one file changed, keep the
+unchanged pane's camera/selection and mark the pair as mismatched until the
+other file catches up.
 
 On `scene.ready`:
 
@@ -159,6 +167,22 @@ If SSE disconnects or is blocked by a reverse proxy:
 - poll `/api/projects/{id}` every 5–10 s while disconnected;
 - on reconnect compare `revision`/hash and fetch any missed scene.
 
+### Synchronized split-view updates
+
+- A project revision event can carry changed schematic and/or PCB files. Fetch
+  both needed scenes and the matching `link-map` for the same revision before
+  swapping; never leave one pane on revision N and the other on N+1 without an
+  explicit “updating / stale” indicator.
+- Preserve **each pane's** camera, layer state, selected ref and highlighted
+  net across updates. Reapply highlights through the new link-map; if a net or
+  ref no longer exists in one pane, clear that pane's highlight and show
+  “not found in PCB/schematic”.
+- If only `.kicad_sch` changed, update the schematic pane and link-map; keep
+  the PCB pane visible, mark the pair as mismatched until the board is saved
+  again, and report which items cannot be synchronized.
+- If a scene is still being parsed, show the last good pane with an
+  “updating…”/stale marker rather than mixing revisions silently.
+
 ### Multiple users
 
 Server EventHub keeps a set of subscribers per project; events are broadcast
@@ -192,3 +216,7 @@ later, use a separate WebSocket channel and ephemeral in-memory presence map.
 6. Two browser tabs on the same project both update.
 7. Large board save while another project is viewed → only affected project
    updates; no cross-project stall.
+8. Synchronized split view: save a schematic wire/net change → both panes
+   refresh, shared net highlight follows the new label/net if still present;
+   camera and divider position remain unchanged. Save only one side and confirm
+   the mismatch state is shown without losing the other pane's scene.

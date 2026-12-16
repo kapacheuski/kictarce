@@ -2,8 +2,8 @@
 
 Modern, fast browser viewer for KiCad 10 hardware designs. Built to be used as
 a self-hosted schematic and PCB browser on the UAVLAS server, with click-to-
-highlight nets, cursor-centred zoom, multi-sheet projects, and live updates
-when files change on disk.
+highlight nets, cursor-centred zoom, multi-sheet projects, a synchronized
+schematic + PCB split view, and live updates when files change on disk.
 
 Status: **planning / architecture**. The pilot target is the ProCopter G3
 receiver in `uls-aihw/`.
@@ -29,8 +29,9 @@ receiver in `uls-aihw/`.
 ## First milestone
 
 Open `uls-aihw/ulspcba-pc-g3-rx/` in the browser, pan/zoom at the cursor,
-click a wire or label on the schematic to highlight its complete net, and see
-the sheet update automatically when the `.kicad_sch` file changes on disk.
+click a wire or label on the schematic to highlight its complete net, show
+the schematic and PCB side-by-side with synchronized net/component selection,
+and see both panes update automatically when files change on disk.
 
 ## Why this repository exists
 

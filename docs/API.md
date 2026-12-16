@@ -13,6 +13,7 @@ if the viewer is exposed beyond the internal network.
 | `GET` | `/api/projects/{id}/files` | Safe list of viewable KiCad files (path, kind, size, mtime, hash) |
 | `GET` | `/api/projects/{id}/scenes/{file}` | Normalized scene JSON (or binary scene in later version) |
 | `GET` | `/api/projects/{id}/nets` | Optional flat net index for search |
+| `GET` | `/api/projects/{id}/link-map` | Synchronized schematic ↔ PCB ref/net map at a revision |
 | `GET` | `/api/projects/{id}/bom` | Optional BOM view derived from schematic/PCB |
 | `GET` | `/api/events?projects=…` | SSE stream of updates |
 
@@ -59,6 +60,39 @@ For PCB:
 - tracks/arcs/vias/zones/filled polygons with net IDs;
 - `nets` table indexed by ID with names;
 - optional DRC markers from cached `kicad-cli` reports.
+
+## Link map for synchronized split view
+
+`GET /api/projects/{id}/link-map?rev=42` returns the schematic ↔ PCB mapping
+at the requested (or current) revision:
+
+```json
+{
+  "projectId": "uls-aihw/ulspcba-pc-g3-rx",
+  "revision": 42,
+  "status": "matched",
+  "mismatch": [],
+  "refs": {
+    "U5": {"symbols":[{"uuid":"…","sheet":"root"}],"footprints":[{"uuid":"…","ref":"U5","board":"ulspcba-pc-g3-rx.kicad_pcb"}]},
+    "U7": {"symbols":[{"uuid":"…","sheet":"ir_amp"}],"footprints":[{"uuid":"…","ref":"U7"}]}
+  },
+  "nets": {
+    "GND": {"schematicNetId": 1, "pcbNetId": 1, "aliases": []},
+    "SAI_SCK": {"schematicNetId": 2, "pcbNetId": 3, "aliases": []}
+  },
+  "unmatched": {
+    "schematicRefs": [],
+    "pcbRefs": [],
+    "schematicNets": [],
+    "pcbNets": []
+  }
+}
+```
+
+The browser uses this map for clicking/highlighting in either pane. If
+`status` is `"mismatch"` or an item is unmatched, show a non-blocking warning
+and avoid selecting against a wrong net. When schematic and PCB have different
+file revisions, include their hashes (or scene `version`s) in the response.
 
 ## Events (SSE)
 

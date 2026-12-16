@@ -147,6 +147,87 @@ The same shell hosts two renderers:
 Shared components: camera/pan/zoom, hit testing, highlight overlay, search,
 toolbar, status bar, live-update client.
 
+### Synchronized schematic + PCB split view
+
+The split view is two independent renderer instances in one workbench, joined
+by a shared selection store and a link map from the server. Schematic
+coordinates (sheet mm) and PCB coordinates (board mm) are different spaces,
+so they do **not** share a geometric camera; they share **semantic state**:
+
+```text
+                 shared WorkbenchState
+  activePane · selectedNetId/name · selectedRef/UUID
+  linkSelection=on · revealOtherPane=on · revision
+                 │                       │
+       ┌─────────┴─────────┐   ┌─────────┴─────────┐
+       ▼                   ▼   ▼                   ▼
+  SchematicPaneViewer             PCBPaneViewer
+  · own camera/zoom at cursor     · own camera/zoom at cursor
+  · own WebGL scene + overlay     · own WebGL scene + overlay
+  · highlight by schematic net    · highlight by PCB net
+       └──────────────┬────────────────────┘
+                      ▼
+             Server link-map
+  ref/UUID ↔ footprint/reference, schematicNet ↔ PCB net
+  (reported at the same project revision)
+```
+
+#### Link-map construction
+
+- Each project revision produces a **link map** for schematic + PCB:
+  `refs: reference → {symbolUuid, sheetPath, footprintUuid, footprintRef}` and
+  `nets: canonicalName → {schematicNetId, pcbNetId, aliases}`.
+- Schematic symbol tuples (repeated sheet instances) resolve through the
+  hierarchy to per-instance references; footprints resolve by reference and
+  UUID. Orphan/unreferenced items are collected in `unmatched`.
+- PCB net names are used directly from KiCad 10 files (name-only net tokens);
+  no legacy net-number conversion is required in the parser.
+- If schematic and PCB come from different revisions, still link by name/ref,
+  expose a `mismatch` warning and avoid claiming exact connectivity.
+
+#### Interaction rules
+
+1. **Single click** on a net object in either pane sets the shared net and
+   highlights it in both panes. Simple click on a symbol/footprint selects
+   the reference; a small context action or modifier chooses between
+   component selection and “highlight connected nets”.
+2. **Hover** optionally previews the net/component in the other pane (can be
+   disabled for performance).
+3. **Reveal** on selection: if enabled, the other pane pans to the target
+   bbox and zooms to fit only when the target is outside its current viewport.
+   The user's own pane never auto-moves.
+4. **Independent navigation:** wheel zoom is always cursor-centred in the
+   pane under the cursor; dragging pans only that pane. Pan/zoom are never
+   naively mirrored between schematic and PCB coordinates.
+5. **Mismatch state:** if a net exists in one pane only, keep the selection
+   in the source pane and show “not found in PCB/schematic”.
+6. **Pane memory:** switching between single/split retains per-pane camera and
+   layer state; resizing the divider preserves both cameras' center/zoom.
+
+#### Rendering and memory
+
+- Both scenes use the same typed-array scene schema and spatial index
+  implementation; a thin `ViewportController` wraps camera, renderer and
+  overlay for each pane.
+- Highlight is computed once per net ID and shared as geometry refs; each
+  pane draws its own overlay in its own screen coordinates.
+- Only load a schematic sheet page when visible in a pane; cache recently used
+  pages. The PCB scene is shared across both panes if two PCB-like views are
+  added later, but split view has one schematic pane and one PCB pane.
+- GPU buffers for each pane remain bounded; disposing a pane releases its
+  scene buffers, not the shared project cache.
+
+## Synchronized split-view tests
+
+- A schematic symbol click and its PCB footprint click select the same ref;
+  net click highlights all connected items in both panes.
+- A split view opened from a deep link restores the same sheet, PCB camera,
+  selected net/ref and divider orientation.
+- Schematic/PCB mismatch fixture shows the warning and unmatched list rather
+  than silently linking different nets.
+- Updating one pane (e.g. `.kicad_sch` save) keeps the other pane usable and
+  updates the shared link map before applying highlights.
+
 ## Realtime pipeline
 
 1. Watcher receives create/modify/delete/rename events under project roots.
@@ -193,7 +274,7 @@ Details and event examples: [`REALTIME.md`](REALTIME.md).
 
 ```text
 backend/
-  app/                 FastAPI app, config, routes, watcher, cache
+  app/                 FastAPI app, config, routes, watcher, cache, link-map
   kicad/               s-expression reader, schemas, schematic/PCB parsers
   tests/
 frontend/
