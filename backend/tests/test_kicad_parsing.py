@@ -44,6 +44,14 @@ def test_schematic_scene(project):
     assert pin1["netName"] == "/SIG"
     # Symbol bbox is present for hit testing and selection.
     assert r1["bbox"]["w"] > 0 and r1["bbox"]["h"] > 0
+    # Property visibility flags inside (effects (hide yes)) are parsed too.
+    r1_fields = {f["name"]: f for f in r1["fields"]}
+    assert r1_fields["Reference"]["hidden"] is False
+    assert r1_fields["Value"]["hidden"] is False
+    assert r1_fields["Footprint"]["hidden"] is True
+    pwr = next(s for s in scene["symbols"] if s["ref"] == "#PWR01")
+    pwr_ref = next(f for f in pwr["fields"] if f["name"] == "Reference")
+    assert pwr_ref["hidden"] is True
     # Netclass patterns and project net colors are applied.
     nets = {n["name"]: n for n in scene["nets"]}
     assert nets["GND"]["class"] == "Power"

@@ -461,7 +461,7 @@ def _parse_placed_symbol(node: list) -> PlacedSymbol:
             "x": sx.to_float(sx.atom(pat, 1)),
             "y": sx.to_float(sx.atom(pat, 2)),
             "angle": sx.to_float(sx.atom(pat, 3)),
-            "hidden": sx.flag_value(p, "hide"),
+            "hidden": _parse_hidden(p),
             "font_size": _parse_font_size(p),
             "justify": _parse_justify(p),
             "show_name": sx.flag_value(p, "show_name"),
