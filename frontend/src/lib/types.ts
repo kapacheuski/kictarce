@@ -487,6 +487,7 @@ export interface PcbAppearance {
   zoneMode: 'filled' | 'outline' | 'hidden';
   showRatsnest: boolean;
   activeSide: 'top' | 'bottom';
+  activeLayer: string | null;
   mirror: boolean;
   highContrast: boolean;
 }

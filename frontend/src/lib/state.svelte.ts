@@ -56,6 +56,7 @@ function defaultAppearance(pcb: PcbScene | null): PcbAppearance {
     zoneMode: defaults?.zoneMode ?? 'filled',
     showRatsnest: defaults?.showRatsnest ?? true,
     activeSide: 'top',
+    activeLayer: null,
     mirror: false,
     highContrast: false,
   };
@@ -525,7 +526,9 @@ export class AppState {
         ? { ...existing }
         : { visible: l.visible, color: l.color, opacity: l.opacity };
     }
-    this.pcbAppearance = { ...prev, layerStates };
+    const activeLayer =
+      prev.activeLayer && pcb.layers.some((l) => l.technicalName === prev.activeLayer) ? prev.activeLayer : null;
+    this.pcbAppearance = { ...prev, activeLayer, layerStates };
     this.persistAppearance();
   }
 
@@ -542,8 +545,28 @@ export class AppState {
     this.pcbAppearance = {
       ...this.pcbAppearance,
       presetName: 'custom',
+      activeLayer: !visible && this.pcbAppearance.activeLayer === tech ? null : this.pcbAppearance.activeLayer,
       layerStates: { ...this.pcbAppearance.layerStates, [tech]: { ...cur, visible } },
     };
+    this.persistAppearance();
+  }
+
+  /** Clicking a layer in the panel: make it visible and render it on top. */
+  activateLayer(tech: string): void {
+    const cur = this.pcbAppearance.layerStates[tech];
+    if (!cur) return;
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      presetName: 'custom',
+      activeLayer: tech,
+      layerStates: { ...this.pcbAppearance.layerStates, [tech]: { ...cur, visible: true } },
+    };
+    this.persistAppearance();
+  }
+
+  clearActiveLayer(): void {
+    if (!this.pcbAppearance.activeLayer) return;
+    this.pcbAppearance = { ...this.pcbAppearance, activeLayer: null };
     this.persistAppearance();
   }
 
@@ -614,7 +637,7 @@ export class AppState {
   }
 
   setActiveSide(side: 'top' | 'bottom'): void {
-    this.pcbAppearance = { ...this.pcbAppearance, activeSide: side };
+    this.pcbAppearance = { ...this.pcbAppearance, activeSide: side, activeLayer: null };
     this.persistAppearance();
   }
 
@@ -675,6 +698,7 @@ export class AppState {
       filters: { ...this.pcbAppearance.filters, ...preset.filters },
       zoneMode: preset.zoneMode,
       activeSide: preset.activeSide,
+      activeLayer: null,
       mirror: preset.mirror,
       highContrast: preset.highContrast,
       presetName: name,

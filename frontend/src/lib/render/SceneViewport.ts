@@ -645,8 +645,8 @@ export class SceneViewport {
       })
       .sort(
         (a, b) =>
-          this.layerOrderFor(b.technicalName, appearance.activeSide) -
-          this.layerOrderFor(a.technicalName, appearance.activeSide),
+          this.effectiveLayerOrder(b.technicalName, appearance) -
+          this.effectiveLayerOrder(a.technicalName, appearance),
       );
     const visibleCopper = new Map<string, string>();
     const topLayer = visibleCopperLayers[0];
@@ -1674,15 +1674,26 @@ export class SceneViewport {
     return base;
   }
 
+  private effectiveLayerOrder(tech: string, appearance?: PcbAppearance | null): number {
+    const app = appearance ?? this.lastState?.pcbAppearance ?? this.pcbAppearance;
+    // A layer explicitly clicked in the layer panel is rendered on top.
+    if (app?.activeLayer === tech) return 1000;
+    return this.layerOrderFor(tech, app?.activeSide ?? 'top');
+  }
+
   private applyPcbAppearance(scene: PcbScene, appearance: PcbAppearance, theme: CanvasPalette): void {
     this.pcbAppearance = appearance;
     const activeSide = appearance.activeSide;
-    const layerSig = scene.layers.map((l) => l.technicalName + ':' + this.layerOrderFor(l.technicalName, activeSide)).join('|');
+    const layerSig = scene.layers
+      .map((l) => l.technicalName + ':' + this.effectiveLayerOrder(l.technicalName, appearance))
+      .join('|');
     if (layerSig !== this.builtLayerOrderSig) {
       this.builtLayerOrderSig = layerSig;
       // Reorder children by computed order.
       const ordered = [...scene.layers].sort(
-        (a, b) => this.layerOrderFor(a.technicalName, activeSide) - this.layerOrderFor(b.technicalName, activeSide),
+        (a, b) =>
+          this.effectiveLayerOrder(a.technicalName, appearance) -
+          this.effectiveLayerOrder(b.technicalName, appearance),
       );
       for (const l of ordered) {
         const node = this.layerNodes.get(l.technicalName);
@@ -2243,12 +2254,43 @@ export class SceneViewport {
   }
 
   private hitTestPcb(scene: PcbScene, x: number, y: number, tol: number, includeZones: boolean): HitResult | null {
-    // Pads first (topmost feel; iterate reverse).
+    const appearance = this.lastState?.pcbAppearance ?? this.pcbAppearance;
+    const activeSide = appearance?.activeSide ?? 'top';
+    const activeLayer = appearance?.activeLayer ?? null;
+    const layerRank = (tech: string): number => {
+      if (!this.pcbLayerByTech.has(tech)) return -1;
+      if (activeLayer === tech) return 1000;
+      return this.layerOrderFor(tech, activeSide);
+    };
+    let best: HitResult | null = null;
+    let bestScore = -Infinity;
+    // Pick the hit on the visually topmost visible layer; within the same
+    // layer mirror drawing order (texts > pads > vias > tracks > zones).
+    const consider = (hit: HitResult, layers: string[], intraRank: number): void => {
+      let bestLayerRank = -Infinity;
+      let chosenLayer: string | undefined;
+      for (const layer of layers) {
+        if (!this.layerVisible(layer)) continue;
+        const rank = layerRank(layer);
+        if (rank > bestLayerRank) {
+          bestLayerRank = rank;
+          chosenLayer = layer;
+        }
+      }
+      if (bestLayerRank === -Infinity) return;
+      const score = bestLayerRank * 100 + intraRank;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { ...hit, layer: chosenLayer ?? hit.layer };
+      }
+    };
+
+    // Pads (same-layer reverse order so later-drawn pads win ties).
     for (let i = scene.pads.length - 1; i >= 0; i--) {
       const pad = scene.pads[i];
-      if (!pad.layers.some((l) => this.layerVisible(l))) continue;
-      if (this.padHit(pad, x, y, tol)) {
-        return {
+      if (!this.padHit(pad, x, y, tol)) continue;
+      consider(
+        {
           kind: 'pad',
           netId: pad.net,
           netName: pad.netName,
@@ -2256,60 +2298,71 @@ export class SceneViewport {
           layer: pad.layers.find((l) => l.endsWith('.Cu')) || pad.layers[0],
           label: `${pad.ref}.${pad.number}${pad.netName ? ' · ' + pad.netName : ''}`,
           item: pad,
-        };
-      }
+        },
+        pad.layers,
+        4,
+      );
     }
     // Vias.
     for (const v of scene.vias) {
-      const vlayers = this.viaLayers.get(v.id) || [];
-      if (!vlayers.some((l) => this.layerVisible(l))) continue;
-      if (Math.hypot(x - v.x, y - v.y) <= v.size / 2 + tol) {
-        return {
+      if (Math.hypot(x - v.x, y - v.y) > v.size / 2 + tol) continue;
+      const vlayers = this.viaLayers.get(v.id) || v.layers;
+      consider(
+        {
           kind: 'via',
           netId: v.net,
           netName: v.netName,
           layer: vlayers[0],
           label: `Via${v.netName ? ' · ' + v.netName : ''}`,
           item: v,
-        };
-      }
+        },
+        vlayers,
+        3,
+      );
     }
-    // Pads again? already done. Tracks and arcs.
+    // Tracks.
     for (const tr of scene.tracks) {
-      if (!this.layerVisible(tr.layer)) continue;
-      if (distPointSegment(x, y, tr.start[0], tr.start[1], tr.end[0], tr.end[1]) <= tr.width / 2 + tol) {
-        return {
+      if (distPointSegment(x, y, tr.start[0], tr.start[1], tr.end[0], tr.end[1]) > tr.width / 2 + tol) continue;
+      consider(
+        {
           kind: 'track',
           netId: tr.net,
           netName: tr.netName,
           layer: tr.layer,
           label: `Track${tr.netName ? ' · ' + tr.netName : ''}`,
           item: tr,
-        };
-      }
+        },
+        [tr.layer],
+        2,
+      );
     }
+    // Arcs.
     for (const arc of scene.arcs) {
-      if (!this.layerVisible(arc.layer) || arc.points.length < 2) continue;
+      if (arc.points.length < 2) continue;
       for (let i = 0; i < arc.points.length - 1; i++) {
         const a = arc.points[i];
         const b = arc.points[i + 1];
         if (distPointSegment(x, y, a[0], a[1], b[0], b[1]) <= arc.width / 2 + tol) {
-          return {
-            kind: 'arc',
-            netId: arc.net,
-            netName: arc.netName,
-            layer: arc.layer,
-            label: `Arc${arc.netName ? ' · ' + arc.netName : ''}`,
-            item: arc,
-          };
+          consider(
+            {
+              kind: 'arc',
+              netId: arc.net,
+              netName: arc.netName,
+              layer: arc.layer,
+              label: `Arc${arc.netName ? ' · ' + arc.netName : ''}`,
+              item: arc,
+            },
+            [arc.layer],
+            2,
+          );
+          break;
         }
       }
     }
     // Texts (for selecting footprints by their reference text).
-    const filters = this.pcbAppearance?.filters;
+    const filters = appearance?.filters;
     for (let i = scene.texts.length - 1; i >= 0; i--) {
       const tx = scene.texts[i];
-      if (!this.layerVisible(tx.layer)) continue;
       if (tx.hidden && !filters?.hiddenText) continue;
       if ((tx.isReference || tx.field === 'Reference') && !filters?.references) continue;
       if ((tx.isValue || tx.field === 'Value') && !filters?.values) continue;
@@ -2324,29 +2377,32 @@ export class SceneViewport {
       const lx = dx * c - dy * s;
       const ly = dx * s + dy * c;
       if (Math.abs(lx) <= w && Math.abs(ly) <= h) {
-        return { kind: 'text', ref: tx.ref, layer: tx.layer, label: tx.text, item: tx };
+        consider({ kind: 'text', ref: tx.ref, layer: tx.layer, label: tx.text, item: tx }, [tx.layer], 6);
       }
     }
     if (includeZones) {
       for (let i = scene.zones.length - 1; i >= 0; i--) {
         const z = scene.zones[i];
-        if (!this.layerVisible(z.layer)) continue;
         const bb = this.zoneBBoxes.get(z.id);
         if (!bb) continue;
         if (x < bb[0] - tol || x > bb[2] + tol || y < bb[1] - tol || y > bb[3] + tol) continue;
         if (z.points.length >= 3 && pointInPolygon(x, y, z.points)) {
-          return {
-            kind: 'zone',
-            netId: z.net,
-            netName: z.netName,
-            layer: z.layer,
-            label: `Zone${z.netName ? ' · ' + z.netName : ''}`,
-            item: z,
-          };
+          consider(
+            {
+              kind: 'zone',
+              netId: z.net,
+              netName: z.netName,
+              layer: z.layer,
+              label: `Zone${z.netName ? ' · ' + z.netName : ''}`,
+              item: z,
+            },
+            [z.layer],
+            1,
+          );
         }
       }
     }
-    return null;
+    return best;
   }
 
   // --- fit helpers ----------------------------------------------------

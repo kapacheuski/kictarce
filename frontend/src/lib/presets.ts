@@ -115,6 +115,7 @@ export function applyBuiltinPreset(
     layerStates,
     presetName: preset.id,
     activeSide: preset.activeSide ?? current.activeSide,
+    activeLayer: null,
     mirror: preset.mirror ?? current.mirror,
   };
 }

@@ -212,7 +212,13 @@
               <div class="layer-rows">
                 {#each group.layers as layer (layer.technicalName)}
                   {@const st = layerState(layer.technicalName, layer)}
-                  <div class="layer-row" class:dim={!st.visible} title={`${layer.name} — ${layer.technicalName}`}>
+                  {@const isActive = app.pcbAppearance.activeLayer === layer.technicalName}
+                  <div
+                    class="layer-row"
+                    class:dim={!st.visible}
+                    class:active-layer={isActive}
+                    title={`${layer.name} — ${layer.technicalName}`}
+                  >
                     <button
                       class="eye-btn"
                       class:on={st.visible}
@@ -229,12 +235,16 @@
                         title="Layer color"
                       />
                     </span>
-                    <span class="l-name">
+                    <button
+                      class="l-name"
+                      onclick={() => app.activateLayer(layer.technicalName)}
+                      title={st.visible ? 'Bring layer to top' : 'Make visible and bring layer to top'}
+                    >
                       <span class="plain">{layer.name}</span>
                       {#if layer.name !== layer.technicalName}
                         <span class="tech">{layer.technicalName}</span>
                       {/if}
-                    </span>
+                    </button>
                     <input
                       type="range"
                       min="0"

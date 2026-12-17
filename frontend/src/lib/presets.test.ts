@@ -21,6 +21,7 @@ function baseAppearance(): PcbAppearance {
     zoneMode: 'filled',
     showRatsnest: true,
     activeSide: 'top',
+    activeLayer: null,
     mirror: false,
     highContrast: false,
   };

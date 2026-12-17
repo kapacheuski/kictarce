@@ -1339,6 +1339,30 @@ input[type='checkbox'] {
 .layer-row.dim {
   opacity: 0.55;
 }
+.layer-row.active-layer {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.layer-row.active-layer .l-name {
+  color: var(--text);
+}
+.layer-row.active-layer .l-name .plain::after {
+  content: ' ▲';
+  font-size: 7px;
+  color: var(--accent-strong);
+  vertical-align: middle;
+}
+.layer-row .l-name {
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+.layer-row .l-name:hover .plain {
+  color: var(--text);
+}
 .layer-row .swatch {
   width: 12px;
   height: 12px;
