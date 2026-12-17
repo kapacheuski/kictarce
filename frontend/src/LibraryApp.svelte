@@ -17,6 +17,7 @@
   } from './lib/libraryTypes';
   import type { ProjectDetail } from './lib/types';
   import { applyTheme, type ResolvedTheme, type ThemeMode } from './lib/theme';
+  import { parseKicadText } from './lib/kicadText';
   import LibraryPreview from './components/LibraryPreview.svelte';
   import Icon from './components/Icon.svelte';
 
@@ -341,6 +342,12 @@
   }
 </script>
 
+{#snippet kicadHtmlText(raw: string)}
+  {#each parseKicadText(raw) as seg, idx (idx)}
+    <span class:lib-overline={seg.overbar}>{seg.text}</span>
+  {/each}
+{/snippet}
+
 <div class="libpage">
   <header class="libtopbar">
     <div class="libbrand">
@@ -554,8 +561,10 @@
                 <dd>
                   {#if /^https?:\/\//i.test(value)}
                     <a href={value} target="_blank" rel="noopener">{value}</a>
+                  {:else if value}
+                    {@render kicadHtmlText(value)}
                   {:else}
-                    {value || '—'}
+                    —
                   {/if}
                 </dd>
               {/each}
@@ -569,7 +578,7 @@
                 {#each symbolPreview.pins as pin (`${pin.number}:${pin.name}:${pin.x}:${pin.y}`)}
                   <tr>
                     <td class="mono">{pin.number || '—'}</td>
-                    <td>{pin.name || '—'}</td>
+                    <td>{#if pin.name}{@render kicadHtmlText(pin.name)}{:else}—{/if}</td>
                     <td class="muted">{pin.kind}</td>
                   </tr>
                 {/each}
@@ -1197,6 +1206,9 @@
   }
   .lib-tag.mono {
     font-family: var(--mono);
+  }
+  .lib-overline {
+    text-decoration: overline;
   }
   .lib-data-table {
     width: 100%;

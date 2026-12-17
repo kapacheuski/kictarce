@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { FootprintPreview, FootprintPad, SymbolPin, SymbolPreview } from '../lib/libraryTypes';
   import { paletteFor, type ResolvedTheme } from '../lib/theme';
+  import { parseKicadText } from '../lib/kicadText';
 
   let {
     kind,
@@ -224,6 +225,12 @@
   }
 </script>
 
+{#snippet kicadSvgText(raw: string)}
+  {#each parseKicadText(raw) as seg, idx (idx)}
+    <tspan text-decoration={seg.overbar ? 'overline' : undefined}>{seg.text}</tspan>
+  {/each}
+{/snippet}
+
 <div class="lib-preview-shell">
   <div class="lib-preview-toolbar">
     <span class="lib-preview-name">{kind === 'symbol' ? symbol?.name || '' : footprint?.name || ''}</span>
@@ -281,7 +288,7 @@
               text-anchor={anchorH(sh.justify || '')}
               dominant-baseline={anchorV(sh.justify || '')}
               transform={`rotate(${-(sh.angle || 0)} ${sh.x} ${sh.y})`}
-            >{sh.text}</text>
+            >{@render kicadSvgText(sh.text)}</text>
           {/if}
         {/each}
 
@@ -297,7 +304,7 @@
               text-anchor={anchorH(field.justify || '')}
               dominant-baseline={anchorV(field.justify || '')}
               transform={`rotate(${-field.angle} ${field.x} ${field.y})`}
-            >{field.value}</text>
+            >{@render kicadSvgText(field.value)}</text>
           {/if}
         {/each}
 
@@ -323,7 +330,7 @@
                 font-size={PIN_NAME_SIZE}
                 text-anchor={label.h}
                 dominant-baseline={label.v}
-              >{pin.name}</text>
+              >{@render kicadSvgText(pin.name)}</text>
             {/if}
             {#if pin.showNumber && pin.number}
               <text
@@ -334,7 +341,7 @@
                 font-size={PIN_NUMBER_SIZE}
                 text-anchor="middle"
                 dominant-baseline="middle"
-              >{pin.number}</text>
+              >{@render kicadSvgText(pin.number)}</text>
             {/if}
           {/if}
         {/each}
@@ -439,7 +446,7 @@
               text-anchor={anchorH(text.justify || '')}
               dominant-baseline={anchorV(text.justify || '')}
               transform={`rotate(${-text.angle} ${text.x} ${text.y})`}
-            >{text.text}</text>
+            >{@render kicadSvgText(text.text)}</text>
           {/if}
         {/each}
       </svg>

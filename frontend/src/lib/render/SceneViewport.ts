@@ -1,5 +1,6 @@
 import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { Camera, type Extent } from '../camera';
+import { hasKicadMarkup, parseKicadText } from '../kicadText';
 import {
   type CanvasPalette,
   type ResolvedTheme,
@@ -154,6 +155,89 @@ function portShapePoints(
   return pts;
 }
 
+class MarkupText extends Container {
+  anchor: { x: number; y: number; set: (ax: number, ay: number) => void };
+  private content = new Container();
+  private layoutWidth = 1;
+  private layoutHeight = TEXT_BASE_PX;
+
+  constructor(
+    text: string,
+    sizeMm: number,
+    color: string,
+    opts: {
+      font?: string;
+      weight?: string;
+      ax?: number;
+      ay?: number;
+      rotation?: number;
+      stroke?: { color: string; width?: number };
+    },
+  ) {
+    super();
+    const style = new TextStyle({
+      fontFamily: opts.font || FONT_SANS,
+      fontSize: TEXT_BASE_PX,
+      fill: color,
+      fontWeight: (opts.weight || '500') as any,
+      align: 'left',
+      ...(opts.stroke
+        ? { stroke: { color: opts.stroke.color, width: opts.stroke.width ?? 3 } }
+        : {}),
+    });
+    const segments = parseKicadText(text);
+    const lines = new Graphics();
+    let cursor = 0;
+    let maxHeight = TEXT_BASE_PX;
+    const overbarSegments: { x: number; w: number }[] = [];
+    for (const seg of segments) {
+      if (!seg.text) continue;
+      const t = new Text({ text: seg.text, style });
+      t.anchor.set(0, 0);
+      const w = t.width;
+      const h = t.height;
+      t.position.set(cursor, 0);
+      this.content.addChild(t);
+      if (seg.overbar) overbarSegments.push({ x: cursor, w });
+      cursor += w;
+      maxHeight = Math.max(maxHeight, h);
+    }
+    if (cursor === 0) {
+      const empty = new Text({ text: ' ', style });
+      empty.anchor.set(0, 0);
+      this.content.addChild(empty);
+      cursor = empty.width;
+      maxHeight = Math.max(maxHeight, empty.height);
+    }
+    this.layoutWidth = Math.max(cursor, 1);
+    this.layoutHeight = Math.max(maxHeight, TEXT_BASE_PX);
+    if (overbarSegments.length) {
+      const lineW = Math.max(2, TEXT_BASE_PX * 0.075);
+      const y = TEXT_BASE_PX * 0.07;
+      for (const seg of overbarSegments) {
+        lines.moveTo(seg.x + 1, y).lineTo(seg.x + Math.max(1, seg.w - 1), y);
+      }
+      lines.stroke({ width: lineW, color: hexToNum(color, 0xffffff), alpha: 1, cap: 'round' });
+      this.content.addChild(lines);
+    }
+    this.addChild(this.content);
+    const scale = Math.max(1e-5, sizeMm * TEXT_SIZE_RATIO);
+    this.scale.set(scale, scale);
+    const self = this;
+    this.anchor = {
+      x: opts.ax ?? 0.5,
+      y: opts.ay ?? 0.5,
+      set(ax: number, ay: number) {
+        self.anchor.x = ax;
+        self.anchor.y = ay;
+        self.content.position.set(-self.layoutWidth * ax, -self.layoutHeight * ay);
+      },
+    };
+    this.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
+    if (opts.rotation) this.rotation = opts.rotation;
+  }
+}
+
 function makeText(
   text: string,
   sizeMm: number,
@@ -167,6 +251,9 @@ function makeText(
     stroke?: { color: string; width?: number };
   } = {},
 ): Text {
+  if (hasKicadMarkup(text)) {
+    return new MarkupText(text, sizeMm, color, opts) as unknown as Text;
+  }
   const style = new TextStyle({
     fontFamily: opts.font || FONT_SANS,
     fontSize: TEXT_BASE_PX,
