@@ -6,6 +6,7 @@
 
   const COLLAPSE_KEY = 'kv-sch-fields-collapsed';
   let collapsed = $state(false);
+  let helpOpen = $state(false);
 
   onMount(() => {
     try {
@@ -65,9 +66,26 @@
     {#if fields.length}
       <span class="count">{fields.filter(isShown).length}/{fields.length}</span>
     {/if}
+    <button
+      class="collapse-btn sch-help-btn"
+      class:active={helpOpen}
+      onclick={() => (helpOpen = !helpOpen)}
+      title="About schematic field visibility"
+      aria-label="Schematic field visibility help"
+      aria-expanded={helpOpen}
+    >
+      <Icon name="info" size={13} />
+    </button>
   </div>
   {#if !collapsed}
     <div class="panel-body">
+      {#if helpOpen}
+        <div class="sch-help-box" role="note">
+          Show or hide any component field present on this schematic, including custom fields like Manufacturer, MPN or Rev.
+          Hidden KiCad fields become visible when switched on. Power symbols only show their value, never #PWR/#FLG
+          references.
+        </div>
+      {/if}
       {#if !app.project}
         <div class="empty-state">No project selected.</div>
       {:else if !app.schScene}
@@ -75,10 +93,6 @@
       {:else if !fields.length}
         <div class="empty-state">No component fields on this sheet.</div>
       {:else}
-        <p class="sch-fields-hint">
-          Show or hide any component field present on this schematic, including custom fields like Manufacturer, MPN or Rev.
-          Hidden KiCad fields become visible when switched on. Power symbols only show their value, never #PWR/#FLG references.
-        </p>
         <div class="sch-field-actions">
           <button class="mini-btn" onclick={() => setAll(true)} title="Show every field, including KiCad-hidden ones">
             <Icon name="eye" size={12} /> Show all
@@ -147,10 +161,23 @@
   .sch-header-toggle .panel-title {
     gap: 5px;
   }
-  .sch-fields-hint {
+  .sch-help-btn {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+  }
+  .sch-help-btn.active {
+    color: var(--accent-strong);
+    background: var(--accent-soft);
+  }
+  .sch-help-box {
     margin: 0 0 8px;
+    padding: 7px 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--panel-2);
     font-size: 10px;
-    line-height: 1.4;
+    line-height: 1.45;
     color: var(--text-muted);
   }
   .sch-field-actions {
