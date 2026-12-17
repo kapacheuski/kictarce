@@ -119,8 +119,10 @@ available, and is skipped otherwise. The viewer runtime itself does not need
   touch, shared selection/highlight via link map, optional “Reveal other pane”,
   single-pane modes, mismatch banner and status bar.
 - **Navigation & productivity:** resizable left/right sidebars (drag edges,
-  double-click to reset, widths persisted); clicking a net keeps the current
-  right panel open (no automatic Inspector switch); command palette
+  double-click to reset, widths persisted); right sidebar split vertically
+  with Nets/BOM/Stackup on top and a collapsible, resizable bottom Inspector so
+  selection details show without hiding nets/BOM/stackup; clicking a net keeps
+  the active top tab open; command palette
   (`Ctrl/⌘+K`, `/`) with net, component, sheet and command search; filterable
   nets panel with routing stats/class filters; inspector with
   properties/connectivity/routing; BOM view

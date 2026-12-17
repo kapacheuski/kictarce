@@ -102,8 +102,11 @@ export class AppState {
   sidebarRight = $state(true);
   leftWidth = $state(276);
   rightWidth = $state(326);
+  inspectorExpanded = $state(true);
+  inspectorHeight = $state(220);
   private _sidebarResizeCleanup: (() => void) | null = null;
-  rightTab = $state<'nets' | 'inspector' | 'bom' | 'stackup'>('nets');
+  private _inspectorResizeCleanup: (() => void) | null = null;
+  rightTab = $state<'nets' | 'bom' | 'stackup'>('nets');
   netFilter = $state('');
   netClassFilter = $state('');
   netScope = $state<'all' | 'schematic' | 'pcb'>('all');
@@ -164,6 +167,13 @@ export class AppState {
       if (savedRight != null) {
         const val = Number(savedRight);
         if (!Number.isNaN(val)) this.rightWidth = this.clampRightWidth(val);
+      }
+      const savedInspectorOpen = localStorage.getItem('kv-inspector-expanded');
+      if (savedInspectorOpen != null) this.inspectorExpanded = savedInspectorOpen !== '0';
+      const savedInspectorHeight = localStorage.getItem('kv-inspector-height');
+      if (savedInspectorHeight != null) {
+        const val = Number(savedInspectorHeight);
+        if (!Number.isNaN(val)) this.inspectorHeight = this.clampInspectorHeight(val);
       }
     } catch {}
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
@@ -793,6 +803,59 @@ export class AppState {
     document.body.style.userSelect = 'none';
   }
 
+  private clampInspectorHeight(value: number): number {
+    const max = typeof window !== 'undefined' ? Math.max(160, Math.min(560, window.innerHeight * 0.55)) : 560;
+    return Math.max(110, Math.min(max, value));
+  }
+
+  setInspectorHeight(value: number): void {
+    this.inspectorHeight = this.clampInspectorHeight(value);
+    try {
+      localStorage.setItem('kv-inspector-height', String(this.inspectorHeight));
+    } catch {}
+  }
+
+  toggleInspector(): void {
+    this.inspectorExpanded = !this.inspectorExpanded;
+    try {
+      localStorage.setItem('kv-inspector-expanded', this.inspectorExpanded ? '1' : '0');
+    } catch {}
+  }
+
+  resetInspectorHeight(): void {
+    this.setInspectorHeight(220);
+    this.inspectorExpanded = true;
+    try {
+      localStorage.setItem('kv-inspector-expanded', '1');
+    } catch {}
+  }
+
+  startInspectorResize(event: PointerEvent): void {
+    event.preventDefault();
+    this._inspectorResizeCleanup?.();
+    const startY = event.clientY;
+    const startHeight = this.inspectorHeight;
+    const onMove = (ev: PointerEvent) => {
+      this.setInspectorHeight(startHeight - (ev.clientY - startY));
+    };
+    const onUp = () => {
+      this._inspectorResizeCleanup?.();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp, { once: true });
+    window.addEventListener('pointercancel', onUp, { once: true });
+    this._inspectorResizeCleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      this._inspectorResizeCleanup = null;
+    };
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+  }
+
   syncUrl(): void {
     const params = new URLSearchParams(window.location.search);
     if (this.projectId) params.set('project', this.projectId);
@@ -962,7 +1025,6 @@ export class AppState {
       dnp: sym.dnp,
       pins: sym.pins.filter((p) => p.name || p.number).map((p) => ({ ref: sym.ref, pin: p.number, name: p.name })),
     };
-    this.rightTab = 'inspector';
     this.syncUrl();
   }
 
@@ -996,7 +1058,6 @@ export class AppState {
       y: fp.y,
       layer: fp.layer,
     };
-    this.rightTab = 'inspector';
     this.syncUrl();
   }
 
@@ -1114,7 +1175,7 @@ export class AppState {
   }
 
   // --- BOM / stackup lazy load ---------------------------------------
-  openRightTab(tab: 'nets' | 'inspector' | 'bom' | 'stackup'): void {
+  openRightTab(tab: 'nets' | 'bom' | 'stackup'): void {
     this.rightTab = tab;
     if (tab === 'bom') this.loadBom();
     if (tab === 'stackup') this.loadStackup();
