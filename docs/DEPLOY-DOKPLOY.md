@@ -80,14 +80,17 @@ image includes `git` for Git imports.
    UI using **Add project** (Git clone or ZIP upload). `VIEWER_WATCH=0`
    disables live file watching if you do not want it.
 
-   Optional **GitHub auto-sync** for projects imported from Git:
+   Optional **GitHub auto-sync** for projects imported from Git. Credentials
+   are normally configured in the viewer **GitHub** dialog after login; the
+   environment variables below are optional alternatives to the dialog:
 
    ```env
    # seconds between checks; 0 disables background polling (manual sync still works)
    KICTARCE_GITHUB_POLL_INTERVAL=60
-   # Option A: personal access token (or paste it in the viewer's GitHub dialog)
+   # Optional alternative to the dialog: personal access token
    # KICTARCE_GITHUB_TOKEN=github_pat_...
-   # Option B: GitHub App (Repository contents: Read-only, Metadata: Read-only)
+   # Optional alternative to the dialog: GitHub App
+   # (Repository contents: Read-only, Metadata: Read-only)
    # KICTARCE_GITHUB_APP_ID=123456
    # KICTARCE_GITHUB_APP_INSTALLATION_ID=789012
    # Put the downloaded .pem in the persistent /data volume (e.g. /data/github-app.pem)

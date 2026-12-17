@@ -182,16 +182,6 @@ repositories configure either a **GitHub App** or a **Personal access token**.
    clones it into `/data/projects` and enables auto-sync. Pushes are pulled
    automatically within the poll interval (or use **Sync now**).
 
-Server environment variables are also supported instead of the dialog:
-
-```env
-KICTARCE_GITHUB_APP_ID=123456
-KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional; auto-detected if omitted
-KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
-# or inline PEM contents with \n escapes:
-# KICTARCE_GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----
-```
-
 **Uploading the GitHub App private key (`.pem` certificate file) to the server**
 
 The downloaded `.pem` file must be present inside the server container. You can
@@ -226,14 +216,28 @@ upload it in either of two ways:
      sh -c 'chown 10001:10001 /data/github-app.pem && chmod 600 /data/github-app.pem'
    ```
 
-   Then either:
-   - set `KICTARCE_GITHUB_APP_ID` (and optionally
-     `KICTARCE_GITHUB_APP_INSTALLATION_ID`) plus
-     `KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem` and redeploy,
-     **or**
-   - open the viewer **GitHub** dialog, enter the App ID and click **Save App**
-     without selecting a file — the existing `/data/github-app.pem` is detected
-     and reused.
+   Then open the viewer **GitHub** dialog, enter the App ID and click **Save
+   App** without selecting a file — the existing `/data/github-app.pem` is
+   detected and reused. (Or use the optional environment-variable alternative
+   below.)
+
+**Optional alternative — configure the GitHub App via environment variables**
+
+This is not required if you configured the GitHub App in the viewer dialog
+above. If you prefer to keep the App configuration in the server environment
+instead of using the dialog, set in `deploy/.env` / Dokploy Environment:
+
+```env
+KICTARCE_GITHUB_APP_ID=123456
+KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional; auto-detected if omitted
+KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
+# or inline PEM contents with \n escapes (alternative to the path):
+# KICTARCE_GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----
+```
+
+Redeploy/restart after changing environment variables. If the key is supplied
+inline or via `KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH`, you do not need to upload
+it in the viewer dialog.
 
 App credentials saved in the viewer override env-provided App credentials;
 removing them from the dialog falls back to env. When a GitHub App is
@@ -254,13 +258,18 @@ returned by the API, never logged and never written to `.git/config`.
    token**, paste the token and click **Save**, then **Test connection**.
    - The token is stored server-side in `/data/sync.db` with mode `0600`,
      never returned by the API and never stored in `.git/config`.
-   - Alternatively set it in the environment:
-     ```env
-     KICTARCE_GITHUB_TOKEN=github_pat_...
-     # GITHUB_TOKEN is also accepted
-     ```
 3. Open **Available repositories**, filter if needed, and click **Add** next to
    a repository.
+
+**Optional alternative — token via environment variables**
+
+Instead of saving the token in the viewer dialog, you can set it on the server
+and redeploy/restart:
+
+```env
+KICTARCE_GITHUB_TOKEN=github_pat_...
+# GITHUB_TOKEN is also accepted
+```
 
 #### Sync controls and troubleshooting
 
@@ -476,11 +485,13 @@ KICTARCE_AUTH=1
 KICTARCE_ADMIN_USERNAME=admin
 KICTARCE_ADMIN_PASSWORD=choose-a-strong-password
 
-# GitHub auto-sync (optional; can also be configured in the viewer UI)
+# GitHub auto-sync (optional; GitHub credentials are normally configured in
+# the viewer GitHub dialog after login. The env vars below are optional
+# alternatives to the dialog.)
 KICTARCE_GITHUB_POLL_INTERVAL=60
-# Personal access token alternative to the GitHub dialog:
+# Optional alternative: personal access token instead of the dialog:
 # KICTARCE_GITHUB_TOKEN=github_pat_...
-# GitHub App alternative to configuring in the viewer (see below):
+# Optional alternative: GitHub App instead of the dialog:
 # KICTARCE_GITHUB_APP_ID=123456
 # KICTARCE_GITHUB_APP_INSTALLATION_ID=789012
 # KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
