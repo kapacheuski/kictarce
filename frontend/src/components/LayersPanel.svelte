@@ -159,7 +159,7 @@
           <button
             class="mini-btn"
             class:active={app.pcbAppearance.mirror}
-            title="Mirror horizontally (bottom view)"
+            title="Mirror board horizontally when viewing bottom side"
             onclick={() => app.setMirror(!app.pcbAppearance.mirror)}
           >
             <Icon name="flip" size={11} /> Mirror

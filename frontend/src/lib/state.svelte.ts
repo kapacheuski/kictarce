@@ -700,13 +700,13 @@ export class AppState {
   }
 
   setActiveSide(side: 'top' | 'bottom'): void {
-    // Flipping to the bottom view mirrors the board horizontally like holding
-    // the physical PCB in your hand; switching back returns to the top view.
+    // Side switching only changes which side is active. The Mirror toggle is
+    // an independent user setting ("mirror on bottom view") and must not be
+    // switched on/off implicitly by flipping the board.
     this.pcbAppearance = {
       ...this.pcbAppearance,
       activeSide: side,
       activeLayer: null,
-      mirror: side === 'bottom',
     };
     this.persistAppearance();
   }

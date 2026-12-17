@@ -112,6 +112,11 @@ function isMirroredJustify(justify: string): boolean {
   return /\bmirror\b/i.test(justify || '');
 }
 
+/** Mirror is a bottom-view setting; top view is never horizontally flipped. */
+function effectivePcbMirror(appearance?: PcbAppearance | null): boolean {
+  return !!appearance?.mirror && appearance.activeSide === 'bottom';
+}
+
 /**
  * KiCad-style port outline for input/output/bidirectional/tri-state labels and
  * sheet pins. Returns null for passive/unknown shapes (drawn as plain rounded
@@ -1434,7 +1439,7 @@ export class SceneViewport {
       }
     }
     if (this.kind === 'pcb') {
-      this.camera.flipX = !!this.lastState?.pcbAppearance?.mirror;
+      this.camera.flipX = effectivePcbMirror(this.lastState?.pcbAppearance);
     }
     if (this.initialized) {
       this.buildScene();
@@ -1461,7 +1466,7 @@ export class SceneViewport {
     if (state.pcbAppearance) {
       this.pcbAppearance = state.pcbAppearance;
       if (this.kind === 'pcb') {
-        const nextFlip = !!state.pcbAppearance.mirror;
+        const nextFlip = effectivePcbMirror(state.pcbAppearance);
         if (this.camera.flipX !== nextFlip) {
           this.camera.flipX = nextFlip;
           this.applyCamera();
