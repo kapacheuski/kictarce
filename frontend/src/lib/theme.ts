@@ -112,7 +112,7 @@ export const PALETTES: Record<ResolvedTheme, CanvasPalette> = {
     sheetText: '#3c245a',
     note: '#4b5a6c',
     noConnect: '#1d5fd0',
-    selection: '#b45309',
+    selection: '#c62828',
     substrate: '#e6efe9',
     boardEdge: '#9a7b00',
     titleText: '#344355',
@@ -193,7 +193,7 @@ export function colorForNet(
   // Dark theme uses bright neon highlight colors; light theme uses darker,
   // high-contrast colors so highlights stay readable on light paper/canvas.
   const darkPalette = ['#ffcc33', '#4fe3e8', '#ff7aa8', '#a78bfa', '#7cff8a', '#ff9f5a', '#7fb3ff'];
-  const lightPalette = ['#6d28d9', '#0e7490', '#be185d', '#b45309', '#15803d', '#c2410c', '#1d4ed8'];
+  const lightPalette = ['#c62828', '#0e7490', '#be185d', '#b45309', '#15803d', '#c2410c', '#1d4ed8'];
   const palette = resolvedTheme === 'light' ? lightPalette : darkPalette;
   const hex = palette[index % palette.length];
   return { hex, number: hexToNumber(hex) };
