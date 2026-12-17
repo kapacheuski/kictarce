@@ -29,8 +29,8 @@ export const BUILTIN_PRESETS: BuiltinPreset[] = [
   },
   {
     id: 'bottom',
-    label: 'Bottom',
-    description: 'Bottom side (mirrored view)',
+    label: 'Bottom (Flip)',
+    description: 'Flipped bottom side (mirrored view)',
     activeSide: 'bottom',
     mirror: true,
     layerVisible: (l) => ['B.Cu', 'B.SilkS', 'Edge.Cuts'].includes(l.technicalName),

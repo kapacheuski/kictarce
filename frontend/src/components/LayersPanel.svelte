@@ -38,6 +38,8 @@
     return [...builtin, ...users];
   });
 
+  const boardView = $derived(app.boardView);
+
   const currentPreset = $derived.by(() => {
     const name = app.pcbAppearance.presetName;
     if (presetOptions.some((p) => p.id === name)) return name;
@@ -100,7 +102,7 @@
     </div>
     {#if app.pcbScene}
       <span class="count" style="font-family: var(--mono); font-size: 9.5px; color: var(--text-muted);">
-        {app.pcbAppearance.activeSide === 'top' ? 'TOP' : 'BOTTOM'}
+        {boardView.toUpperCase()}
       </span>
     {/if}
   </div>
@@ -152,18 +154,23 @@
         {/if}
 
         <div class="field-row" style="justify-content: space-between;">
-          <div class="segmented" role="group" aria-label="Board side">
-            <button class:active={app.pcbAppearance.activeSide === 'top'} onclick={() => app.setActiveSide('top')}>Top</button>
-            <button class:active={app.pcbAppearance.activeSide === 'bottom'} onclick={() => app.setActiveSide('bottom')}>Bottom</button>
+          <div class="segmented" role="group" aria-label="Board view">
+            <button
+              class:active={boardView === 'top'}
+              onclick={() => app.setBoardView('top')}
+              title="Top side"
+            >Top</button>
+            <button
+              class:active={boardView === 'bottom'}
+              onclick={() => app.setBoardView('bottom')}
+              title="Bottom side (unmirrored)"
+            >Bottom</button>
+            <button
+              class:active={boardView === 'flip'}
+              onclick={() => app.setBoardView('flip')}
+              title="Flipped board: bottom side mirrored"
+            >Flip</button>
           </div>
-          <button
-            class="mini-btn"
-            class:active={app.pcbAppearance.mirror}
-            title="Mirror board horizontally when viewing bottom side"
-            onclick={() => app.setMirror(!app.pcbAppearance.mirror)}
-          >
-            <Icon name="flip" size={11} /> Mirror
-          </button>
           <button
             class="mini-btn"
             class:active={app.pcbAppearance.highContrast}

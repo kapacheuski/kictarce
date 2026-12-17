@@ -154,6 +154,8 @@
     if (kind !== 'pcb' || !app.pcbScene) return null;
     return `${app.pcbScene.file} · ${app.pcbScene.layers.filter((l) => l.group === 'copper').length} Cu`;
   });
+
+  const boardView = $derived(app.boardView);
 </script>
 
 <div class="canvas-pane">
@@ -166,12 +168,12 @@
     <div class="pane-tools">
       {#if kind === 'pcb' && app.pcbScene}
         <button
-          class:active={app.pcbAppearance.activeSide === 'bottom'}
-          title="Flip board top/bottom (Space)"
-          onclick={() => app.setActiveSide(app.pcbAppearance.activeSide === 'top' ? 'bottom' : 'top')}
+          class:active={boardView !== 'top'}
+          title="Flip board: Top ↔ Flip (Space)"
+          onclick={() => app.flipBoardView()}
         >
           <Icon name="flip" size={13} />
-          {app.pcbAppearance.activeSide === 'top' ? 'Top' : 'Bottom'}
+          {boardView === 'top' ? 'Top' : boardView === 'bottom' ? 'Bottom' : 'Flip'}
         </button>
       {/if}
       <button class:active={app.rulerMode} title="Ruler / measure distance (R)" onclick={() => app.toggleRuler()}>

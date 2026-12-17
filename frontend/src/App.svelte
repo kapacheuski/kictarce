@@ -119,7 +119,7 @@
       case ' ':
         if (app.pcbScene) {
           e.preventDefault();
-          app.setActiveSide(app.pcbAppearance.activeSide === 'top' ? 'bottom' : 'top');
+          app.flipBoardView();
         }
         break;
       case 'm':

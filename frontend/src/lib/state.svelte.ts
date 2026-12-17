@@ -543,6 +543,13 @@ export class AppState {
     this.themeMode = mode;
     localStorage.setItem(THEME_KEY, mode);
     this.resolvedTheme = applyTheme(mode);
+    // Re-map existing highlight colors to the theme's readable palette.
+    if (this.highlighted.length) {
+      this.highlighted = this.highlighted.map((h, idx) => {
+        const c = colorForNet(idx, this.resolvedTheme);
+        return { ...h, color: c.hex, hex: c.hex };
+      });
+    }
   }
 
   // --- appearance -----------------------------------------------------
@@ -699,6 +706,11 @@ export class AppState {
     this.persistAppearance();
   }
 
+  get boardView(): 'top' | 'bottom' | 'flip' {
+    if (this.pcbAppearance.activeSide === 'top') return 'top';
+    return this.pcbAppearance.mirror ? 'flip' : 'bottom';
+  }
+
   setActiveSide(side: 'top' | 'bottom'): void {
     // Side switching only changes which side is active. The Mirror toggle is
     // an independent user setting ("mirror on bottom view") and must not be
@@ -709,6 +721,22 @@ export class AppState {
       activeLayer: null,
     };
     this.persistAppearance();
+  }
+
+  /** Board view modes: Top, Bottom (side flipped, unmirrored), Flip (bottom mirrored). */
+  setBoardView(view: 'top' | 'bottom' | 'flip'): void {
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      activeSide: view === 'top' ? 'top' : 'bottom',
+      mirror: view === 'flip',
+      activeLayer: null,
+    };
+    this.persistAppearance();
+  }
+
+  /** Physical flip gesture: switches between Top and mirrored Flip view. */
+  flipBoardView(): void {
+    this.setBoardView(this.boardView === 'top' ? 'flip' : 'top');
   }
 
   setMirror(mirror: boolean): void {
@@ -1003,7 +1031,7 @@ export class AppState {
 
   private addHighlightEntry(entry: Omit<HighlightEntry, 'color' | 'hex'>): void {
     if (this.highlighted.some((h) => h.key === entry.key)) return;
-    const color = colorForNet(this.highlighted.length);
+    const color = colorForNet(this.highlighted.length, this.resolvedTheme);
     this.highlighted = [...this.highlighted, { ...entry, color: color.hex, hex: color.hex }];
   }
 

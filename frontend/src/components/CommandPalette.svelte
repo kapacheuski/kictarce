@@ -67,10 +67,10 @@
       {
         id: 'cmd-flip',
         category: 'Commands',
-        title: 'Flip PCB top/bottom',
+        title: 'Flip board (Top ↔ Flip)',
         sub: 'Shortcut Space',
         icon: 'flip',
-        run: () => app.setActiveSide(app.pcbAppearance.activeSide === 'top' ? 'bottom' : 'top'),
+        run: () => app.flipBoardView(),
       },
       {
         id: 'cmd-mirror',
