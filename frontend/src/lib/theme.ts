@@ -193,7 +193,7 @@ export function colorForNet(
   // Dark theme uses bright neon highlight colors; light theme uses darker,
   // high-contrast colors so highlights stay readable on light paper/canvas.
   const darkPalette = ['#ffcc33', '#4fe3e8', '#ff7aa8', '#a78bfa', '#7cff8a', '#ff9f5a', '#7fb3ff'];
-  const lightPalette = ['#c62828', '#0e7490', '#be185d', '#b45309', '#15803d', '#c2410c', '#1d4ed8'];
+  const lightPalette = ['#ff0000', '#0e7490', '#be185d', '#b45309', '#15803d', '#c2410c', '#1d4ed8'];
   const palette = resolvedTheme === 'light' ? lightPalette : darkPalette;
   const hex = palette[index % palette.length];
   return { hex, number: hexToNumber(hex) };
