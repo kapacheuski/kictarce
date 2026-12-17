@@ -19,8 +19,9 @@ services:
       VIEWER_PORT: "8000"
       VIEWER_WATCH: "${VIEWER_WATCH:-1}"
     volumes:
-      # Read-only: the viewer never writes to KiCad project directories.
-      - "${VIEWER_PROJECTS_DIR:?Set VIEWER_PROJECTS_DIR to the host directory containing KiCad projects}:/projects:ro"
+      # Optional read-only host projects directory. Projects can also be added
+      # from the viewer UI (Git/ZIP) and stored in /data/projects instead.
+      - "${VIEWER_PROJECTS_DIR:-/srv/kictarce-projects}:/projects:ro"
       # Writable persistent application data (future auth/users, etc.).
       - kictarce-data:/data
     healthcheck:

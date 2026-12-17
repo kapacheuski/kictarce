@@ -6,10 +6,12 @@ stack builds the image from the repository, runs as a non-root user, mounts
 KiCad projects read-only, and exposes container port `8000` for Dokploy/Traefik
 domain routing.
 
-## 1. Prepare the KiCad projects directory on the server
+## 1. Prepare the KiCad projects directory on the server (optional)
 
-Put the projects (or a parent directory containing multiple projects) somewhere
-on the Dokploy host, for example `/srv/kictarce-projects`.
+This step is optional if you plan to load projects later from the viewer UI
+(**Add project**). Otherwise put the projects (or a parent directory containing
+multiple projects) somewhere on the Dokploy host, for example
+`/srv/kictarce-projects`.
 
 ```bash
 sudo mkdir -p /srv/kictarce-projects
@@ -56,11 +58,15 @@ image includes `git` for Git imports.
 3. In the **Environment** tab add:
 
    ```env
-   VIEWER_PROJECTS_DIR=/srv/kictarce-projects
    VIEWER_WATCH=1
    ```
 
-   `VIEWER_WATCH=0` disables live file watching if you do not want it.
+   `VIEWER_PROJECTS_DIR` is optional. If you already have KiCad projects on
+   the server, add `VIEWER_PROJECTS_DIR=/srv/kictarce-projects`; if you leave
+   it unset the stack still starts (the read-only host mount defaults to
+   `/srv/kictarce-projects`) and you can load projects later from the viewer
+   UI using **Add project** (Git clone or ZIP upload). `VIEWER_WATCH=0`
+   disables live file watching if you do not want it.
 
 4. Click **Deploy** (or **Rebuild** if the repository is already connected).
    Dokploy will build the bundled frontend, build the runtime image, and start
@@ -110,8 +116,9 @@ Expected response contains `"status":"ok"`.
 
 ## Troubleshooting
 
-- **No projects found:** check `VIEWER_PROJECTS_DIR` is an absolute path on the
-  Dokploy host, and that files are readable by UID `10001`:
+- **No projects found:** add projects from the viewer UI (**Add project**), or
+  if you use a host projects directory check `VIEWER_PROJECTS_DIR` is an
+  absolute path on the Dokploy host and that files are readable by UID `10001`:
   ```bash
   sudo -u '#10001' ls /srv/kictarce-projects
   ```
