@@ -11,9 +11,15 @@ import type {
   HighlightEntry,
   LayerState,
   PcbAppearance,
+  PcbArc,
+  PcbFootprint,
+  PcbGraphic,
   PcbPad,
   PcbScene,
   PcbText,
+  PcbTrack,
+  PcbVia,
+  PcbZone,
   SchematicLabel,
   SchematicScene,
   SchematicSymbol,
@@ -270,6 +276,8 @@ class MarkupText extends Container {
   }
 }
 
+const textStyleCache = new Map<string, TextStyle>();
+
 function makeText(
   text: string,
   sizeMm: number,
@@ -286,21 +294,30 @@ function makeText(
   if (hasKicadMarkup(text)) {
     return new MarkupText(text, sizeMm, color, opts) as unknown as Text;
   }
-  const style = new TextStyle({
-    fontFamily: opts.font || FONT_SANS,
-    fontSize: TEXT_BASE_PX,
-    fill: color,
-    fontWeight: (opts.weight || '500') as any,
-    align: 'left',
-    ...(opts.stroke
-      ? {
-          stroke: {
-            color: opts.stroke.color,
-            width: opts.stroke.width ?? 3,
-          },
-        }
-      : {}),
-  });
+  const font = opts.font || FONT_SANS;
+  const weight = opts.weight || '500';
+  const strokeColor = opts.stroke?.color;
+  const strokeWidth = opts.stroke?.width ?? 3;
+  const styleKey = `${font}|${weight}|${color}|${strokeColor ?? ''}|${strokeColor ? strokeWidth : ''}`;
+  let style = textStyleCache.get(styleKey);
+  if (!style) {
+    style = new TextStyle({
+      fontFamily: font,
+      fontSize: TEXT_BASE_PX,
+      fill: color,
+      fontWeight: weight as any,
+      align: 'left',
+      ...(opts.stroke
+        ? {
+            stroke: {
+              color: opts.stroke.color,
+              width: opts.stroke.width ?? 3,
+            },
+          }
+        : {}),
+    });
+    textStyleCache.set(styleKey, style);
+  }
   const t = new Text({ text, style });
   t.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
   if (opts.rotation) t.rotation = opts.rotation;
@@ -499,6 +516,9 @@ export class SceneViewport {
   private pendingFit = true;
   private baseRafId: number | null = null;
   private overlayRafId: number | null = null;
+  private hoverRafId: number | null = null;
+  private pendingHover: { x: number; y: number } | null = null;
+  private trackLengthCache = new WeakMap<PcbTrack, number>();
   // Signatures used to skip redundant rebuilds / renders.
   private overlaySig = '';
   private pcbAppearanceSig = '';
@@ -551,6 +571,18 @@ export class SceneViewport {
   private stackupOrderTopDown: string[] = [];
   private zoneBBoxes = new Map<string, [number, number, number, number]>();
   private padsByFootprint = new Map<string, PcbPad[]>();
+  // Precomputed scene indexes so selection/labels/fit never scan the whole board.
+  private tracksByNet = new Map<number, PcbTrack[]>();
+  private arcsByNet = new Map<number, PcbArc[]>();
+  private viasByNet = new Map<number, PcbVia[]>();
+  private padsByNet = new Map<number, PcbPad[]>();
+  private zonesByNet = new Map<number, PcbZone[]>();
+  private graphicsByFootprint = new Map<string, PcbGraphic[]>();
+  private textsByFootprint = new Map<string, PcbText[]>();
+  private footprintByRef = new Map<string, PcbFootprint>();
+  private netBBoxes = new Map<number, [number, number, number, number]>();
+  private refBBoxes = new Map<string, [number, number, number, number]>();
+  private trackLabelByNet = new Map<number, Container[]>();
   private pcbAppearance: PcbAppearance | null = null;
   private viaLayers = new Map<string, string[]>();
   private copperLayersTopDown: string[] = [];
@@ -577,6 +609,7 @@ export class SceneViewport {
     worldFontSize: number,
     placed?: { x1: number; y1: number; x2: number; y2: number }[],
     minVisiblePx = 2.0,
+    netId: number | null = null,
   ): boolean {
     if (!name) return false;
     const scale = this.camera.scale;
@@ -631,6 +664,7 @@ export class SceneViewport {
       stroke,
     });
     // Connection/net names stay readable even when the board is mirrored.
+    let added: Container;
     if (this.camera.flipX) {
       const wrap = new Container();
       wrap.position.set(mx, my);
@@ -638,9 +672,16 @@ export class SceneViewport {
       t.rotation = -angleRad;
       wrap.addChild(t);
       container.addChild(wrap);
+      added = wrap;
     } else {
       t.position.set(mx, my);
       container.addChild(t);
+      added = t;
+    }
+    if (netId != null && container === this.trackLabelsRoot) {
+      const list = this.trackLabelByNet.get(netId);
+      if (list) list.push(added);
+      else this.trackLabelByNet.set(netId, [added]);
     }
     return true;
   }
@@ -653,6 +694,7 @@ export class SceneViewport {
     stroke: { color: string; width: number } | undefined,
     placed?: { x1: number; y1: number; x2: number; y2: number }[],
     minVisiblePx = 2.5,
+    netId: number | null = null,
   ): boolean {
     if (!name || pad.w <= 0 || pad.h <= 0) return false;
     const scale = this.camera.scale;
@@ -712,6 +754,7 @@ export class SceneViewport {
       rotation,
       stroke,
     });
+    let added: Container;
     if (this.camera.flipX) {
       const wrap = new Container();
       wrap.position.set(pad.x, pad.y);
@@ -719,14 +762,43 @@ export class SceneViewport {
       t.rotation = -rotation;
       wrap.addChild(t);
       container.addChild(wrap);
+      added = wrap;
     } else {
       t.position.set(pad.x, pad.y);
       container.addChild(t);
+      added = t;
+    }
+    if (netId != null && container === this.trackLabelsRoot) {
+      const list = this.trackLabelByNet.get(netId);
+      if (list) list.push(added);
+      else this.trackLabelByNet.set(netId, [added]);
     }
     return true;
   }
 
-  private scheduleTrackLabels(delay = 90): void {
+  private trackLength(tr: PcbTrack): number {
+    let len = this.trackLengthCache.get(tr);
+    if (len === undefined) {
+      len = Math.hypot(tr.end[0] - tr.start[0], tr.end[1] - tr.start[1]);
+      this.trackLengthCache.set(tr, len);
+    }
+    return len;
+  }
+
+  private viewportWorldBounds(): { minx: number; maxx: number; miny: number; maxy: number } {
+    const p0 = this.camera.screenToWorld(0, 0, this.width, this.height);
+    const p1 = this.camera.screenToWorld(this.width, 0, this.width, this.height);
+    const p2 = this.camera.screenToWorld(0, this.height, this.width, this.height);
+    const p3 = this.camera.screenToWorld(this.width, this.height, this.width, this.height);
+    return {
+      minx: Math.min(p0.x, p1.x, p2.x, p3.x) - 1,
+      maxx: Math.max(p0.x, p1.x, p2.x, p3.x) + 1,
+      miny: Math.min(p0.y, p1.y, p2.y, p3.y) - 1,
+      maxy: Math.max(p0.y, p1.y, p2.y, p3.y) + 1,
+    };
+  }
+
+  private scheduleTrackLabels(delay = 250): void {
     if (this.kind !== 'pcb') return;
     if (this.trackLabelsTimer != null) {
       window.clearTimeout(this.trackLabelsTimer);
@@ -737,7 +809,7 @@ export class SceneViewport {
     }, delay);
   }
 
-  private scheduleOverlayLabels(delay = 60): void {
+  private scheduleOverlayLabels(delay = 250): void {
     if (this.kind !== 'pcb') return;
     if (this.overlayLabelsTimer != null) {
       window.clearTimeout(this.overlayLabelsTimer);
@@ -783,6 +855,7 @@ export class SceneViewport {
       this.camera.centerY.toFixed(3),
       this.camera.scale.toFixed(4),
       this.camera.flipX ? '1' : '0',
+      `${this.width}x${this.height}`,
     ].join('|');
     if (sig === this.overlayLabelsSig) return;
     this.overlayLabelsSig = sig;
@@ -791,55 +864,82 @@ export class SceneViewport {
       this.requestOverlayRender();
       return;
     }
-    const labelTracks = scene.tracks
-      .filter((tr) => tr.net != null && highlightMap.has(tr.net) && visibleLayers.has(tr.layer))
-      .sort(
-        (a, b) =>
-          Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) -
-          Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
-      );
+    const { minx, maxx, miny, maxy } = this.viewportWorldBounds();
+    const labelTracks: PcbTrack[] = [];
+    const labelPads: PcbPad[] = [];
+    for (const netId of highlightMap.keys()) {
+      const tracks = this.tracksByNet.get(netId);
+      if (tracks) {
+        for (const tr of tracks) {
+          if (!visibleLayers.has(tr.layer)) continue;
+          const tx0 = Math.min(tr.start[0], tr.end[0]);
+          const tx1 = Math.max(tr.start[0], tr.end[0]);
+          const ty0 = Math.min(tr.start[1], tr.end[1]);
+          const ty1 = Math.max(tr.start[1], tr.end[1]);
+          if (tx1 < minx || tx0 > maxx || ty1 < miny || ty0 > maxy) continue;
+          labelTracks.push(tr);
+        }
+      }
+      const pads = this.padsByNet.get(netId);
+      if (pads) {
+        for (const pad of pads) {
+          if (pad.x < minx || pad.x > maxx || pad.y < miny || pad.y > maxy) continue;
+          if (pad.layers.some((l) => visibleLayers.has(l))) labelPads.push(pad);
+        }
+      }
+    }
+    labelTracks.sort((a, b) => this.trackLength(b) - this.trackLength(a));
     const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
     const themeMode = state.theme.mode;
+    let count = 0;
     // Pads first: if a pad has enough space, its net name sits inside it.
-    const labelPads = scene.pads
-      .filter((pad) => pad.net != null && highlightMap.has(pad.net) && pad.layers.some((l) => visibleLayers.has(l)))
-      .sort((a, b) => b.w * b.h - a.w * a.h);
+    labelPads.sort((a, b) => b.w * b.h - a.w * a.h);
     for (const pad of labelPads) {
       if (pad.net == null) continue;
       const colorHex = highlightMap.get(pad.net);
       const name = highlightNames.get(pad.net) || pad.netName || '';
       if (!colorHex || !name) continue;
       const fillHex = highlightFillHex(colorHex, themeMode);
-      this.addPadLabel(
-        this.pcbOverlayLabels,
-        pad,
-        name,
-        readableTextOn(fillHex),
-        { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
-        placed,
-        2.5,
-      );
+      if (
+        this.addPadLabel(
+          this.pcbOverlayLabels,
+          pad,
+          name,
+          readableTextOn(fillHex),
+          { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
+          placed,
+          2.5,
+        )
+      ) {
+        count++;
+        if (count >= 400) break;
+      }
     }
     for (const tr of labelTracks) {
+      if (count >= 400) break;
       if (tr.net == null) continue;
       const colorHex = highlightMap.get(tr.net);
       const name = highlightNames.get(tr.net);
       if (!colorHex || !name) continue;
       const fontSizeWorld = trackLabelFontSize(tr.width);
       const fillHex = highlightFillHex(colorHex, themeMode);
-      this.addTrackLabelAlong(
-        this.pcbOverlayLabels,
-        name,
-        tr.start[0],
-        tr.start[1],
-        tr.end[0],
-        tr.end[1],
-        readableTextOn(fillHex),
-        { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
-        fontSizeWorld,
-        placed,
-        2.5,
-      );
+      if (
+        this.addTrackLabelAlong(
+          this.pcbOverlayLabels,
+          name,
+          tr.start[0],
+          tr.start[1],
+          tr.end[0],
+          tr.end[1],
+          readableTextOn(fillHex),
+          { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
+          fontSizeWorld,
+          placed,
+          2.5,
+        )
+      ) {
+        count++;
+      }
     }
     this.requestOverlayRender();
   }
@@ -855,35 +955,29 @@ export class SceneViewport {
     const scene = this.scene;
     const state = this.lastState;
     const appearance = state.pcbAppearance;
-    const highlightIds = new Set<number>();
-    for (const h of state.highlighted) if (h.pcbId != null) highlightIds.add(h.pcbId);
     const sig = [
       scene.revision,
       state.resolvedTheme,
       this.pcbAppearanceSig,
-      [...highlightIds].sort().join(','),
       this.camera.centerX.toFixed(3),
       this.camera.centerY.toFixed(3),
       this.camera.scale.toFixed(4),
       this.camera.flipX ? '1' : '0',
       `${this.width}x${this.height}`,
     ].join('|');
-    if (sig === this.trackLabelsSig) return;
+    if (sig === this.trackLabelsSig) {
+      if (this.applyTrackLabelHighlightVisibility()) this.requestOverlayRender();
+      return;
+    }
     this.trackLabelsSig = sig;
     this.clearRoot(this.trackLabelsRoot);
+    this.trackLabelByNet.clear();
     if (!appearance || appearance.filters.trackNetNames === false) {
       this.requestOverlayRender();
       return;
     }
     const theme = state.theme;
-    const p0 = this.camera.screenToWorld(0, 0, this.width, this.height);
-    const p1 = this.camera.screenToWorld(this.width, 0, this.width, this.height);
-    const p2 = this.camera.screenToWorld(0, this.height, this.width, this.height);
-    const p3 = this.camera.screenToWorld(this.width, this.height, this.width, this.height);
-    const minx = Math.min(p0.x, p1.x, p2.x, p3.x) - 1;
-    const maxx = Math.max(p0.x, p1.x, p2.x, p3.x) + 1;
-    const miny = Math.min(p0.y, p1.y, p2.y, p3.y) - 1;
-    const maxy = Math.max(p0.y, p1.y, p2.y, p3.y) + 1;
+    const { minx, maxx, miny, maxy } = this.viewportWorldBounds();
     const textTint = theme.mode === 'dark' ? '#ffffff' : '#000000';
     // Label only the topmost visible copper layer for the current board side.
     // Labeling every visible inner layer at once turns dense boards into a
@@ -918,7 +1012,7 @@ export class SceneViewport {
     if (topLayer) {
       const padCandidates = scene.pads
         .filter((pad) => {
-          if (pad.net == null || !pad.netName || highlightIds.has(pad.net)) return false;
+          if (pad.net == null || !pad.netName) return false;
           if (!pad.layers.includes(topLayer.technicalName)) return false;
           const mx = pad.x;
           const my = pad.y;
@@ -937,6 +1031,7 @@ export class SceneViewport {
             undefined,
             placed,
             2.5,
+            pad.net,
           )
         ) {
           count++;
@@ -946,17 +1041,13 @@ export class SceneViewport {
     }
     const candidates = scene.tracks
       .filter((tr) => {
-        if (tr.net == null || !tr.netName || highlightIds.has(tr.net)) return false;
+        if (tr.net == null || !tr.netName) return false;
         if (!visibleCopper.has(tr.layer)) return false;
         const mx = (tr.start[0] + tr.end[0]) / 2;
         const my = (tr.start[1] + tr.end[1]) / 2;
         return mx >= minx && mx <= maxx && my >= miny && my <= maxy;
       })
-      .sort(
-        (a, b) =>
-          Math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1]) -
-          Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
-      );
+      .sort((a, b) => this.trackLength(b) - this.trackLength(a));
     const stroke = { color: theme.canvasBg, width: 1.5 };
     for (const tr of candidates) {
       if (!tr.netName) continue;
@@ -975,13 +1066,33 @@ export class SceneViewport {
           fontSizeWorld,
           placed,
           2.5,
+          tr.net,
         )
       ) {
         count++;
         if (count >= 400) break;
       }
     }
+    this.applyTrackLabelHighlightVisibility();
     this.requestOverlayRender();
+  }
+
+  /** Hide track/pad net labels belonging to highlighted nets without rebuilding them. */
+  private applyTrackLabelHighlightVisibility(): boolean {
+    if (!this.trackLabelByNet.size || !this.lastState) return false;
+    const hidden = new Set<number>();
+    for (const h of this.lastState.highlighted) if (h.pcbId != null) hidden.add(h.pcbId);
+    let changed = false;
+    for (const [netId, nodes] of this.trackLabelByNet) {
+      const visible = !hidden.has(netId);
+      for (const node of nodes) {
+        if (node.visible !== visible) {
+          node.visible = visible;
+          changed = true;
+        }
+      }
+    }
+    return changed;
   }
 
   constructor(container: HTMLElement, kind: PaneKind, callbacks: ViewportCallbacks) {
@@ -1113,6 +1224,11 @@ export class SceneViewport {
       cancelAnimationFrame(this.overlayRafId);
       this.overlayRafId = null;
     }
+    if (this.hoverRafId != null) {
+      cancelAnimationFrame(this.hoverRafId);
+      this.hoverRafId = null;
+    }
+    this.pendingHover = null;
     if (this.trackLabelsTimer != null) {
       window.clearTimeout(this.trackLabelsTimer);
       this.trackLabelsTimer = null;
@@ -1157,11 +1273,12 @@ export class SceneViewport {
     const factor = Math.exp(-clamp(delta, -1200, 1200) * (e.ctrlKey ? 0.008 : 0.0016));
     this.camera.zoomAt(p.x, p.y, factor, this.width, this.height);
     this.applyCamera();
-    this.emitHover(p.x, p.y);
+    this.scheduleHover(p.x, p.y);
   };
 
   private onPointerDown = (e: PointerEvent): void => {
     this.callbacks.onActivate();
+    this.cancelScheduledHover();
     const p = this.localPoint(e);
     this.pointers.set(e.pointerId, p);
     try {
@@ -1215,7 +1332,7 @@ export class SceneViewport {
       this.applyCamera();
       return;
     }
-    this.emitHover(p.x, p.y);
+    this.scheduleHover(p.x, p.y);
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -1246,6 +1363,7 @@ export class SceneViewport {
   };
 
   private onPointerLeave = (): void => {
+    this.cancelScheduledHover();
     if (this.dragPointer == null) {
       if (this.rulerActive) {
         this.rulerHover = null;
@@ -1254,6 +1372,26 @@ export class SceneViewport {
       this.callbacks.onHover(null, { x: 0, y: 0 }, { x: 0, y: 0 }, this.camera.scale);
     }
   };
+
+  private cancelScheduledHover(): void {
+    if (this.hoverRafId != null) {
+      cancelAnimationFrame(this.hoverRafId);
+      this.hoverRafId = null;
+    }
+    this.pendingHover = null;
+  }
+
+  private scheduleHover(sx: number, sy: number): void {
+    this.pendingHover = { x: sx, y: sy };
+    if (this.hoverRafId != null) return;
+    this.hoverRafId = requestAnimationFrame(() => {
+      this.hoverRafId = null;
+      const p = this.pendingHover;
+      this.pendingHover = null;
+      if (!p || this.destroyed) return;
+      this.emitHover(p.x, p.y);
+    });
+  }
 
   private emitHover(sx: number, sy: number): void {
     if (!this.scene) return;
@@ -1696,6 +1834,17 @@ export class SceneViewport {
     this.layerNodes.clear();
     this.zoneBBoxes.clear();
     this.padsByFootprint.clear();
+    this.tracksByNet.clear();
+    this.arcsByNet.clear();
+    this.viasByNet.clear();
+    this.padsByNet.clear();
+    this.zonesByNet.clear();
+    this.graphicsByFootprint.clear();
+    this.textsByFootprint.clear();
+    this.footprintByRef.clear();
+    this.netBBoxes.clear();
+    this.refBBoxes.clear();
+    this.trackLabelByNet.clear();
     this.pcbLayerByTech.clear();
     this.viaLayers.clear();
     this.copperLayersTopDown = [];
@@ -1707,6 +1856,7 @@ export class SceneViewport {
     this.overlayLabelsSig = '';
     this.trackLabelsSig = '';
     this.lastTrackLabelInputs = '';
+    this.trackLengthCache = new WeakMap();
     this.trackLabelsRoot = null;
     this.pcbOverlayLabels = null;
     this.rulerPoints = [];
@@ -1980,6 +2130,50 @@ export class SceneViewport {
       });
       t.position.set(tx.x, tx.y);
       texts.addChild(t);
+    }
+
+    const expandNet = (net: number | null, x0: number, y0: number, x1: number, y1: number) => {
+      if (net == null) return;
+      const b = this.netBBoxes.get(net);
+      if (!b) {
+        this.netBBoxes.set(net, [x0, y0, x1, y1]);
+      } else {
+        if (x0 < b[0]) b[0] = x0;
+        if (y0 < b[1]) b[1] = y0;
+        if (x1 > b[2]) b[2] = x1;
+        if (y1 > b[3]) b[3] = y1;
+      }
+    };
+    for (const wire of scene.wires) {
+      if (wire.net == null) continue;
+      for (const p of wire.points) expandNet(wire.net, p[0], p[1], p[0], p[1]);
+    }
+    for (const label of scene.labels) {
+      if (label.net != null) expandNet(label.net, label.x, label.y, label.x, label.y);
+    }
+    for (const sym of scene.symbols) {
+      if (sym.ref) {
+        const b = sym.bbox;
+        const cur = this.refBBoxes.get(sym.ref);
+        if (!cur) {
+          this.refBBoxes.set(sym.ref, [b.x, b.y, b.x + b.w, b.y + b.h]);
+        } else {
+          cur[0] = Math.min(cur[0], b.x);
+          cur[1] = Math.min(cur[1], b.y);
+          cur[2] = Math.max(cur[2], b.x + b.w);
+          cur[3] = Math.max(cur[3], b.y + b.h);
+        }
+      }
+      for (const pin of sym.pins) {
+        if (pin.net == null) continue;
+        expandNet(pin.net, pin.x, pin.y, pin.x, pin.y);
+        expandNet(pin.net, sym.x, sym.y, sym.x, sym.y);
+      }
+    }
+    for (const sh of scene.sheets) {
+      for (const pin of sh.pins) {
+        if (pin.net != null) expandNet(pin.net, pin.x, pin.y, pin.x, pin.y);
+      }
     }
   }
 
@@ -2321,6 +2515,95 @@ export class SceneViewport {
     for (const v of scene.vias) {
       const names = v.layers.filter((n) => copperSet.has(n));
       this.viaLayers.set(v.id, names.length ? names : ['F.Cu', 'B.Cu'].filter((n) => copperSet.has(n)));
+    }
+
+    // Precompute selection/fit/label indexes once per scene build.
+    for (const fp of scene.footprints) {
+      if (fp.ref && !this.footprintByRef.has(fp.ref)) this.footprintByRef.set(fp.ref, fp);
+    }
+    const pushTo = <T,>(map: Map<number, T[]>, net: number | null, item: T) => {
+      if (net == null) return;
+      const arr = map.get(net);
+      if (arr) arr.push(item);
+      else map.set(net, [item]);
+    };
+    const expandNet = (net: number | null, x0: number, y0: number, x1: number, y1: number) => {
+      if (net == null) return;
+      const b = this.netBBoxes.get(net);
+      if (!b) {
+        this.netBBoxes.set(net, [x0, y0, x1, y1]);
+      } else {
+        if (x0 < b[0]) b[0] = x0;
+        if (y0 < b[1]) b[1] = y0;
+        if (x1 > b[2]) b[2] = x1;
+        if (y1 > b[3]) b[3] = y1;
+      }
+    };
+    for (const tr of scene.tracks) {
+      pushTo(this.tracksByNet, tr.net, tr);
+      const sx = tr.start[0];
+      const sy = tr.start[1];
+      const ex = tr.end[0];
+      const ey = tr.end[1];
+      expandNet(tr.net, Math.min(sx, ex), Math.min(sy, ey), Math.max(sx, ex), Math.max(sy, ey));
+    }
+    for (const arc of scene.arcs) {
+      pushTo(this.arcsByNet, arc.net, arc);
+      if (arc.points.length) {
+        let minx = Infinity;
+        let miny = Infinity;
+        let maxx = -Infinity;
+        let maxy = -Infinity;
+        for (const [x, y] of arc.points) {
+          if (x < minx) minx = x;
+          if (y < miny) miny = y;
+          if (x > maxx) maxx = x;
+          if (y > maxy) maxy = y;
+        }
+        expandNet(arc.net, minx, miny, maxx, maxy);
+      }
+    }
+    for (const v of scene.vias) {
+      pushTo(this.viasByNet, v.net, v);
+      expandNet(v.net, v.x, v.y, v.x, v.y);
+    }
+    for (const pad of scene.pads) {
+      pushTo(this.padsByNet, pad.net, pad);
+      expandNet(pad.net, pad.x - pad.w / 2, pad.y - pad.h / 2, pad.x + pad.w / 2, pad.y + pad.h / 2);
+    }
+    for (const z of scene.zones) pushTo(this.zonesByNet, z.net, z);
+    for (const gr of scene.graphics) {
+      const key = gr.footprint;
+      if (!key) continue;
+      const arr = this.graphicsByFootprint.get(key);
+      if (arr) arr.push(gr);
+      else this.graphicsByFootprint.set(key, [gr]);
+    }
+    for (const tx of scene.texts) {
+      const key = tx.footprint;
+      if (!key) continue;
+      const arr = this.textsByFootprint.get(key);
+      if (arr) arr.push(tx);
+      else this.textsByFootprint.set(key, [tx]);
+    }
+    for (const [ref, pads] of this.padsByFootprint) {
+      let minx = Infinity;
+      let miny = Infinity;
+      let maxx = -Infinity;
+      let maxy = -Infinity;
+      for (const p of pads) {
+        const r = Math.max(p.w, p.h) / 2 + 1.5;
+        minx = Math.min(minx, p.x - r);
+        miny = Math.min(miny, p.y - r);
+        maxx = Math.max(maxx, p.x + r);
+        maxy = Math.max(maxy, p.y + r);
+      }
+      if (minx !== Infinity) this.refBBoxes.set(ref, [minx, miny, maxx, maxy]);
+    }
+    for (const fp of scene.footprints) {
+      if (fp.ref && !this.refBBoxes.has(fp.ref)) {
+        this.refBBoxes.set(fp.ref, [fp.x - 3, fp.y - 3, fp.x + 3, fp.y + 3]);
+      }
     }
 
     // Board substrate fill.
@@ -2743,9 +3026,7 @@ export class SceneViewport {
       }
     }
     const hasHighlight = highlightMap.size > 0;
-    const selectedFp = state.selectedRef
-      ? scene.footprints.find((f) => f.ref === state.selectedRef)
-      : undefined;
+    const selectedFp = state.selectedRef ? this.footprintByRef.get(state.selectedRef) : undefined;
     const selectedPads = state.selectedRef ? this.padsByFootprint.get(state.selectedRef) || [] : [];
     const hasComponentSelection = !!selectedFp || selectedPads.length > 0;
     const visibleLayers = new Set<string>();
@@ -2757,26 +3038,38 @@ export class SceneViewport {
     if (hasHighlight) {
       const hl = (netId: number | null | undefined): string | null =>
         netId != null ? highlightMap.get(netId) ?? null : null;
-      const visibleTracks = scene.tracks.filter((tr) => {
-        const c = hl(tr.net);
-        return c != null && visibleLayers.has(tr.layer);
-      });
-      const visibleArcs = scene.arcs.filter((arc) => {
-        const c = hl(arc.net);
-        return c != null && visibleLayers.has(arc.layer) && arc.points.length >= 2;
-      });
+      const highlightedNetIds = [...highlightMap.keys()];
+      const visibleTracks: PcbTrack[] = [];
+      const visibleArcs: PcbArc[] = [];
+      for (const netId of highlightedNetIds) {
+        const tracks = this.tracksByNet.get(netId);
+        if (tracks) {
+          for (const tr of tracks) if (visibleLayers.has(tr.layer)) visibleTracks.push(tr);
+        }
+        const arcs = this.arcsByNet.get(netId);
+        if (arcs) {
+          for (const arc of arcs) {
+            if (visibleLayers.has(arc.layer) && arc.points.length >= 2) visibleArcs.push(arc);
+          }
+        }
+      }
+
       const light = theme.mode === 'light';
       const pcbEdgeWidth = light ? 0.045 : 0.03;
 
       // Zones: low fill emphasis plus a solid outline.
-      for (const z of scene.zones) {
-        const colorHex = hl(z.net);
-        if (!colorHex || !visibleLayers.has(z.layer) || z.points.length < 3) continue;
+      for (const netId of highlightedNetIds) {
+        const colorHex = highlightMap.get(netId)!;
         const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
-        const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        overlay.poly(flat, true).fill({ color, alpha: light ? 0.28 : 0.12 });
-        overlay.poly(flat, true).stroke({ width: light ? 0.05 : 0.03, color: bright, alpha: 1 });
+        const zones = this.zonesByNet.get(netId);
+        if (!zones) continue;
+        for (const z of zones) {
+          if (!visibleLayers.has(z.layer) || z.points.length < 3) continue;
+          const flat = z.points.flatMap((p) => [p[0], p[1]]);
+          overlay.poly(flat, true).fill({ color, alpha: light ? 0.28 : 0.12 });
+          overlay.poly(flat, true).stroke({ width: light ? 0.05 : 0.03, color: bright, alpha: 1 });
+        }
       }
 
       // Tracks & arcs: all outer outlines first, then solid cores, so
@@ -2814,36 +3107,42 @@ export class SceneViewport {
       }
 
       // Vias: solid disc with a thin rim.
-      for (const v of scene.vias) {
-        const colorHex = hl(v.net);
-        if (!colorHex) continue;
+      for (const netId of highlightedNetIds) {
+        const colorHex = highlightMap.get(netId)!;
         const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
-        const r = v.size / 2;
-        overlay.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color, alpha: 1 });
-        overlay.poly(circleFlat(v.x, v.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+        const vias = this.viasByNet.get(netId);
+        if (!vias) continue;
+        for (const v of vias) {
+          const r = v.size / 2;
+          overlay.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color, alpha: 1 });
+          overlay.poly(circleFlat(v.x, v.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+        }
       }
 
       // Pads: solid highlight shape with an outline; no translucent pad
       // fill so the pad/track overlap stays uniform.
-      for (const pad of scene.pads) {
-        const colorHex = hl(pad.net);
-        if (!colorHex) continue;
-        if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+      for (const netId of highlightedNetIds) {
+        const colorHex = highlightMap.get(netId)!;
         const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
-        if (pad.shape === 'circle') {
-          const r = Math.max(pad.w, pad.h) / 2;
-          overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 1 });
-          overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
-        } else {
-          const local =
-            pad.shape === 'oval'
-              ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
-              : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
-          const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-          overlay.poly(pts, true).fill({ color, alpha: 1 });
-          overlay.poly(pts, true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+        const pads = this.padsByNet.get(netId);
+        if (!pads) continue;
+        for (const pad of pads) {
+          if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+          if (pad.shape === 'circle') {
+            const r = Math.max(pad.w, pad.h) / 2;
+            overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 1 });
+            overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+          } else {
+            const local =
+              pad.shape === 'oval'
+                ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
+                : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
+            const pts = transformPoints(local, pad.x, pad.y, pad.angle);
+            overlay.poly(pts, true).fill({ color, alpha: 1 });
+            overlay.poly(pts, true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+          }
         }
       }
 
@@ -2867,8 +3166,8 @@ export class SceneViewport {
       if (!hasHighlight && hasComponentSelection) {
         const fpId = fp?.id;
         if (fpId) {
-          for (const gr of scene.graphics) {
-            if (gr.footprint !== fpId || !visibleLayers.has(gr.layer) || gr.points.length < 2) continue;
+          for (const gr of this.graphicsByFootprint.get(fpId) || []) {
+            if (!visibleLayers.has(gr.layer) || gr.points.length < 2) continue;
             const c = hexToNum(layerColorHex(gr.layer));
             const flat = gr.points.flatMap((p) => [p[0], p[1]]);
             if (gr.fill) overlay.poly(flat, true).fill({ color: c, alpha: 1 });
@@ -2885,8 +3184,8 @@ export class SceneViewport {
             }
           }
           const filters = state.pcbAppearance?.filters;
-          for (const tx of scene.texts) {
-            if (tx.footprint !== fpId || !tx.text || !visibleLayers.has(tx.layer)) continue;
+          for (const tx of this.textsByFootprint.get(fpId) || []) {
+            if (!tx.text || !visibleLayers.has(tx.layer)) continue;
             let groupKey = 'other';
             if (tx.isReference || tx.field === 'Reference') groupKey = 'reference';
             else if (tx.isValue || tx.field === 'Value') groupKey = 'value';
@@ -3052,15 +3351,12 @@ export class SceneViewport {
         this.applyPcbOverlay();
         overlayDirty = true;
       }
-      const highlightIds = state.highlighted
-        .map((h) => h.pcbId)
-        .filter((id): id is number => id != null)
-        .sort((a, b) => a - b)
-        .join(',');
-      const labelInputs = `${scene.revision}|${state.resolvedTheme}|${this.pcbAppearanceSig}|${highlightIds}`;
+      const labelInputs = `${scene.revision}|${state.resolvedTheme}|${this.pcbAppearanceSig}`;
       if (labelInputs !== this.lastTrackLabelInputs) {
         this.lastTrackLabelInputs = labelInputs;
         this.scheduleTrackLabels(0);
+      } else if (this.applyTrackLabelHighlightVisibility()) {
+        overlayDirty = true;
       }
     }
     if (baseDirty) this.requestBaseRender();
@@ -3361,39 +3657,9 @@ export class SceneViewport {
   // --- fit helpers ----------------------------------------------------
   fitToRef(ref: string): void {
     if (!this.scene || !ref) return;
-    let minx = Infinity;
-    let miny = Infinity;
-    let maxx = -Infinity;
-    let maxy = -Infinity;
-    const add = (x: number, y: number) => {
-      if (x < minx) minx = x;
-      if (y < miny) miny = y;
-      if (x > maxx) maxx = x;
-      if (y > maxy) maxy = y;
-    };
-    if (this.scene.kind === 'schematic') {
-      for (const sym of this.scene.symbols) {
-        if (sym.ref === ref) {
-          add(sym.bbox.x, sym.bbox.y);
-          add(sym.bbox.x + sym.bbox.w, sym.bbox.y + sym.bbox.h);
-        }
-      }
-    } else {
-      const pads = this.padsByFootprint.get(ref) || [];
-      for (const p of pads) {
-        const r = Math.max(p.w, p.h) / 2 + 1.5;
-        add(p.x - r, p.y - r);
-        add(p.x + r, p.y + r);
-      }
-      if (minx === Infinity) {
-        const fp = this.scene.footprints.find((f) => f.ref === ref);
-        if (fp) {
-          add(fp.x - 3, fp.y - 3);
-          add(fp.x + 3, fp.y + 3);
-        }
-      }
-    }
-    if (minx === Infinity) return;
+    const bb = this.refBBoxes.get(ref);
+    if (!bb) return;
+    const [minx, miny, maxx, maxy] = bb;
     this.camera.fit({ x: minx, y: miny, w: Math.max(4, maxx - minx), h: Math.max(4, maxy - miny) }, this.width, this.height, 70);
     cameraCache.set(this.sceneKey, this.camera.clone());
     this.applyCamera();
@@ -3408,55 +3674,13 @@ export class SceneViewport {
     let miny = Infinity;
     let maxx = -Infinity;
     let maxy = -Infinity;
-    const add = (x: number, y: number) => {
-      if (x < minx) minx = x;
-      if (y < miny) miny = y;
-      if (x > maxx) maxx = x;
-      if (y > maxy) maxy = y;
-    };
-    if (this.scene.kind === 'schematic') {
-      const sc = this.scene;
-      for (const w of sc.wires) {
-        if (w.net != null && netIds.has(w.net)) for (const p of w.points) add(p[0], p[1]);
-      }
-      for (const l of sc.labels) {
-        if (l.net != null && netIds.has(l.net)) {
-          add(l.x, l.y);
-        }
-      }
-      for (const sym of sc.symbols) {
-        for (const p of sym.pins) {
-          if (p.net != null && netIds.has(p.net)) {
-            add(p.x, p.y);
-            add(sym.x, sym.y);
-          }
-        }
-      }
-      for (const sh of sc.sheets) {
-        for (const p of sh.pins) {
-          if (p.net != null && netIds.has(p.net)) add(p.x, p.y);
-        }
-      }
-    } else {
-      const sc = this.scene;
-      for (const t of sc.tracks) {
-        if (t.net != null && netIds.has(t.net)) {
-          add(t.start[0], t.start[1]);
-          add(t.end[0], t.end[1]);
-        }
-      }
-      for (const a of sc.arcs) {
-        if (a.net != null && netIds.has(a.net)) for (const p of a.points) add(p[0], p[1]);
-      }
-      for (const v of sc.vias) {
-        if (v.net != null && netIds.has(v.net)) add(v.x, v.y);
-      }
-      for (const p of sc.pads) {
-        if (p.net != null && netIds.has(p.net)) {
-          add(p.x - p.w / 2, p.y - p.h / 2);
-          add(p.x + p.w / 2, p.y + p.h / 2);
-        }
-      }
+    for (const netId of netIds) {
+      const bb = this.netBBoxes.get(netId);
+      if (!bb) continue;
+      if (bb[0] < minx) minx = bb[0];
+      if (bb[1] < miny) miny = bb[1];
+      if (bb[2] > maxx) maxx = bb[2];
+      if (bb[3] > maxy) maxy = bb[3];
     }
     if (minx === Infinity) {
       this.fitScene();

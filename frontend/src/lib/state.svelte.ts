@@ -87,18 +87,18 @@ function loadUserPresets(): Record<string, SavedPreset> {
 
 export class AppState {
   // project + data
-  projects = $state<ProjectDetail[]>([]);
+  projects = $state.raw<ProjectDetail[]>([]);
   projectsLoading = $state(true);
   projectId = $state('');
   starredProjects = $state<string[]>([]);
   projectBrowserOpen = $state(false);
   showMismatchReport = $state(false);
-  project = $state<ProjectDetail | null>(null);
-  schScene = $state<SchematicScene | null>(null);
-  pcbScene = $state<PcbScene | null>(null);
-  linkMap = $state<LinkMap | null>(null);
-  bom = $state<BomResponse | null>(null);
-  stackup = $state<StackupResponse | null>(null);
+  project = $state.raw<ProjectDetail | null>(null);
+  schScene = $state.raw<SchematicScene | null>(null);
+  pcbScene = $state.raw<PcbScene | null>(null);
+  linkMap = $state.raw<LinkMap | null>(null);
+  bom = $state.raw<BomResponse | null>(null);
+  stackup = $state.raw<StackupResponse | null>(null);
   loadingProject = $state(false);
   loadingSch = $state(false);
   loadingPcb = $state(false);
@@ -163,6 +163,12 @@ export class AppState {
   private _reloadTimer: number | null = null;
   private _toastTimer: number | null = null;
   private _pollTimer: number | null = null;
+  // Cached link-map indexes, rebuilt when the link map changes.
+  private _linkIndexKey = '';
+  private _linkBySchId = new Map<number, LinkNet>();
+  private _linkBySchName = new Map<string, LinkNet>();
+  private _linkByPcbId = new Map<number, LinkNet>();
+  private _linkByPcbName = new Map<string, LinkNet>();
 
   async init(): Promise<void> {
     const params = new URLSearchParams(window.location.search);
@@ -1011,21 +1017,56 @@ export class AppState {
   }
 
   // --- highlight / selection -----------------------------------------
+  private ensureLinkIndexes(): void {
+    const lm = this.linkMap;
+    if (!lm) {
+      if (this._linkIndexKey) {
+        this._linkIndexKey = '';
+        this._linkBySchId.clear();
+        this._linkBySchName.clear();
+        this._linkByPcbId.clear();
+        this._linkByPcbName.clear();
+      }
+      return;
+    }
+    const key = `${lm.projectId}|${lm.revision}`;
+    if (key === this._linkIndexKey) return;
+    this._linkIndexKey = key;
+    this._linkBySchId.clear();
+    this._linkBySchName.clear();
+    this._linkByPcbId.clear();
+    this._linkByPcbName.clear();
+    for (const n of Object.values(lm.nets)) {
+      if (n.schematicNetId != null && !this._linkBySchId.has(n.schematicNetId)) {
+        this._linkBySchId.set(n.schematicNetId, n);
+      }
+      if (n.schematicName && !this._linkBySchName.has(n.schematicName)) {
+        this._linkBySchName.set(n.schematicName, n);
+      }
+      if (n.pcbNetId != null && !this._linkByPcbId.has(n.pcbNetId)) {
+        this._linkByPcbId.set(n.pcbNetId, n);
+      }
+      if (n.pcbName && !this._linkByPcbName.has(n.pcbName)) {
+        this._linkByPcbName.set(n.pcbName, n);
+      }
+    }
+  }
+
   private linkEntryForSch(netId: number | null, netName: string | null): LinkNet | undefined {
     if (!this.linkMap) return undefined;
-    const entries = Object.values(this.linkMap.nets);
+    this.ensureLinkIndexes();
     return (
-      (netId != null ? entries.find((n) => n.schematicNetId === netId) : undefined) ||
-      (netName ? entries.find((n) => n.schematicName === netName) : undefined)
+      (netId != null ? this._linkBySchId.get(netId) : undefined) ||
+      (netName ? this._linkBySchName.get(netName) : undefined)
     );
   }
 
   private linkEntryForPcb(netId: number | null, netName: string | null): LinkNet | undefined {
     if (!this.linkMap) return undefined;
-    const entries = Object.values(this.linkMap.nets);
+    this.ensureLinkIndexes();
     return (
-      (netId != null ? entries.find((n) => n.pcbNetId === netId) : undefined) ||
-      (netName ? entries.find((n) => n.pcbName === netName) : undefined)
+      (netId != null ? this._linkByPcbId.get(netId) : undefined) ||
+      (netName ? this._linkByPcbName.get(netName) : undefined)
     );
   }
 
@@ -1088,15 +1129,16 @@ export class AppState {
 
   reconcileHighlights(): void {
     if (!this.highlighted.length) return;
+    if (this.linkMap) this.ensureLinkIndexes();
     const next: HighlightEntry[] = [];
     for (const h of this.highlighted) {
       let link: LinkNet | undefined;
       if (this.linkMap) {
-        const entries = Object.values(this.linkMap.nets);
         link =
-          (h.schId != null ? entries.find((n) => n.schematicNetId === h.schId) : undefined) ||
-          (h.pcbId != null ? entries.find((n) => n.pcbNetId === h.pcbId) : undefined) ||
-          entries.find((n) => n.schematicName === h.name || n.pcbName === h.name);
+          (h.schId != null ? this._linkBySchId.get(h.schId) : undefined) ||
+          (h.pcbId != null ? this._linkByPcbId.get(h.pcbId) : undefined) ||
+          this._linkBySchName.get(h.name) ||
+          this._linkByPcbName.get(h.name);
       }
       const schExists =
         h.schId != null
