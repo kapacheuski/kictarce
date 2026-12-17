@@ -77,7 +77,10 @@
         {#each rows as row (row.reference)}
           <tr
             class:selected={app.selectedRef === row.reference}
-            onclick={() => app.selectFootprintByRef(row.reference)}
+            onclick={() => {
+              app.selectFootprintByRef(row.reference);
+              window.dispatchEvent(new CustomEvent('kv-reveal-ref', { detail: { ref: row.reference } }));
+            }}
             title={row.description || row.footprint}
           >
             <td>

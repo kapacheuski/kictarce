@@ -21,6 +21,8 @@
     { keys: ['Space'], label: 'Flip PCB top / bottom' },
     { keys: ['M'], label: 'Mirror PCB horizontally' },
     { keys: ['T'], label: 'Toggle dark / light theme' },
+    { keys: ['P'], label: 'Switch probe type (net / component)' },
+    { keys: ['R'], label: 'Toggle ruler / measure tool' },
     { keys: ['['], label: 'Previous schematic sheet' },
     { keys: [']'], label: 'Next schematic sheet' },
     { keys: ['Esc'], label: 'Clear highlight / selection / modal' },
@@ -60,6 +62,10 @@
         return;
       }
       if (!typing) {
+        if (app.rulerMode) {
+          app.toggleRuler(false);
+          return;
+        }
         app.clearHighlights();
         app.selection = null;
         app.selectedRef = '';
@@ -112,6 +118,14 @@
       case 't':
       case 'T':
         toggleThemeQuick();
+        break;
+      case 'p':
+      case 'P':
+        app.toggleProbeMode();
+        break;
+      case 'r':
+      case 'R':
+        app.toggleRuler();
         break;
       case '[':
         moveSheet(-1);

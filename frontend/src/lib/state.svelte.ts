@@ -128,6 +128,8 @@ export class AppState {
   selection = $state<SelectionInfo | null>(null);
   hover = $state<HoverInfo | null>(null);
   units = $state<'mm' | 'mil'>('mm');
+  probeMode = $state<'net' | 'component'>('net');
+  rulerMode = $state(false);
   /** How much non-highlighted content is dimmed (veil opacity, 0..0.95). */
   dimStrength = $state(0.66);
 
@@ -176,6 +178,8 @@ export class AppState {
         const val = Number(savedInspectorHeight);
         if (!Number.isNaN(val)) this.inspectorHeight = this.clampInspectorHeight(val);
       }
+      const savedProbeMode = localStorage.getItem('kv-probe-mode');
+      if (savedProbeMode === 'net' || savedProbeMode === 'component') this.probeMode = savedProbeMode;
     } catch {}
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
       if (this.themeMode === 'system') {
@@ -757,6 +761,21 @@ export class AppState {
     this.units = units;
   }
 
+  setProbeMode(mode: 'net' | 'component'): void {
+    this.probeMode = mode;
+    try {
+      localStorage.setItem('kv-probe-mode', mode);
+    } catch {}
+  }
+
+  toggleProbeMode(): void {
+    this.setProbeMode(this.probeMode === 'net' ? 'component' : 'net');
+  }
+
+  toggleRuler(force?: boolean): void {
+    this.rulerMode = typeof force === 'boolean' ? force : !this.rulerMode;
+  }
+
   setDimStrength(value: number): void {
     this.dimStrength = Math.max(0, Math.min(0.95, value));
     try {
@@ -1145,6 +1164,12 @@ export class AppState {
       this.loadSheet(hit.target);
       return;
     }
+    if (this.probeMode === 'component' && hit.ref) {
+      if (!additive) this.clearHighlights();
+      if (hit.symbol) this.selectSymbol(hit.symbol);
+      else this.selectFootprintByRef(hit.ref);
+      return;
+    }
     if (hit.kind === 'pin' && hit.netId == null && hit.symbol) {
       this.selectSymbol(hit.symbol);
       return;
@@ -1171,7 +1196,16 @@ export class AppState {
       return;
     }
     if (hit.kind === 'text') {
-      if (hit.ref) this.selectFootprintByRef(hit.ref);
+      if (hit.ref) {
+        if (this.probeMode === 'component' && !additive) this.clearHighlights();
+        this.selectFootprintByRef(hit.ref);
+      }
+      return;
+    }
+    if (this.probeMode === 'component' && hit.ref) {
+      if (!additive) this.clearHighlights();
+      this.selectFootprintByRef(hit.ref);
+      this.selectedRef = hit.ref;
       return;
     }
     if (hit.kind === 'footprint' && hit.ref) {

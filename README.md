@@ -110,6 +110,13 @@ The viewer runtime itself does not need `kicad-cli`.
   localStorage persistence + JSON import/export, top/bottom flip with mirror,
   high-contrast dimming, board substrate/outline, pads, tracks, vias, zones,
   graphics and texts.
+- **Probe modes:** toolbar Probe switch between **Net** (click highlights the
+  whole net) and **Component** (click a symbol/pad/footprint selects and
+  highlights the component and its pads). Clicking a BOM row selects the part,
+  zooms it into view and highlights its pads with a tight footprint outline.
+- **Ruler tool:** toggle Ruler (`R`) in either pane and click two points to
+  measure distance in mm/mil, with snapping to pads/vias/track ends, board
+  outline corners, schematic pins/labels/junctions/wire points, and segments.
 - **Net highlighting:** clicking a wire/label/pin/track/via/pad/net highlights
   its full net across schematic and PCB; highlighted net chips with Fit/Clear;
   per-net color; hover readout with coordinates and net name. Highlighted

@@ -26,6 +26,8 @@
       highlighted: app.highlighted.map((h) => ({ ...h })),
       selectedRef: app.selectedRef,
       dimStrength: app.dimStrength,
+      rulerActive: app.rulerMode,
+      units: app.units,
       pcbAppearance: kind === 'pcb' ? JSON.parse(JSON.stringify(app.pcbAppearance)) : undefined,
     };
   }
@@ -81,6 +83,11 @@
     viewport.fitToNetIds(ids);
   }
 
+  function handleRevealRef(e: Event) {
+    const ref = (e as CustomEvent).detail?.ref as string | undefined;
+    if (ref && viewport) viewport.fitToRef(ref);
+  }
+
   async function copyLink() {
     try {
       app.syncUrl();
@@ -125,12 +132,14 @@
     vp.setScene(kind === 'schematic' ? app.schScene : app.pcbScene);
     window.addEventListener('kv-fit-all', handleFitAll);
     window.addEventListener('kv-fit-highlight', handleFitHighlight);
+    window.addEventListener('kv-reveal-ref', handleRevealRef);
   });
 
   onDestroy(() => {
     destroyed = true;
     window.removeEventListener('kv-fit-all', handleFitAll);
     window.removeEventListener('kv-fit-highlight', handleFitHighlight);
+    window.removeEventListener('kv-reveal-ref', handleRevealRef);
     viewport?.destroy();
     viewport = null;
   });
@@ -165,6 +174,10 @@
           {app.pcbAppearance.activeSide === 'top' ? 'Top' : 'Bottom'}
         </button>
       {/if}
+      <button class:active={app.rulerMode} title="Ruler / measure distance (R)" onclick={() => app.toggleRuler()}>
+        <Icon name="ruler" size={13} />
+        Ruler
+      </button>
       <button title="Fit to view (F)" onclick={() => (viewport ? viewport.fitScene() : null)}>
         <Icon name="fit" size={13} />
         Fit

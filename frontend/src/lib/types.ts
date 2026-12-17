@@ -324,6 +324,7 @@ export interface PcbFootprint {
   attrs: string[];
   properties: Record<string, string>;
   padCount: number;
+  bbox?: { x: number; y: number; w: number; h: number };
 }
 
 export interface PcbGraphic {

@@ -69,9 +69,14 @@
     {:else}
       <span class="panel-note">
         <Icon name="info" size={12} />
-        Click a wire, label, pin, track, pad or net to highlight it across both panes · Shift-click to add nets
+        Click a net or component to probe · Shift-click to add nets
       </span>
     {/if}
+    <span class="highlight-label" style="margin-left: auto;">Probe</span>
+    <div class="segmented" role="group" aria-label="Probe mode" title="Click probe type: Net highlights a net; Component selects and highlights a component (P)">
+      <button class:active={app.probeMode === 'net'} onclick={() => app.setProbeMode('net')}>Net</button>
+      <button class:active={app.probeMode === 'component'} onclick={() => app.setProbeMode('component')}>Component</button>
+    </div>
     <label class="dim-control" title="Dimming of non-highlighted objects when a net is highlighted">
       <span>Dim</span>
       <input
@@ -85,7 +90,7 @@
       <span class="dim-val">{Math.round(app.dimStrength * 100)}%</span>
     </label>
     {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
-      <span class="mini-btn" style="margin-left:auto; color: var(--amber); border-color: rgba(241,184,91,.32);" title={mismatchTitle}>
+      <span class="mini-btn" style="color: var(--amber); border-color: rgba(241,184,91,.32);" title={mismatchTitle}>
         <Icon name="warning" size={12} />
         {matchedCount} matched · schematic/PCB mismatch
       </span>

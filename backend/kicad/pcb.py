@@ -742,6 +742,18 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                 "properties": {k: v["value"] for k, v in props.items()},
                 "padCount": 0,
             }
+            fp_bbox = [float("inf"), float("inf"), float("-inf"), float("-inf")]
+
+            def fp_add(px: float, py: float) -> None:
+                if px < fp_bbox[0]:
+                    fp_bbox[0] = px
+                if py < fp_bbox[1]:
+                    fp_bbox[1] = py
+                if px > fp_bbox[2]:
+                    fp_bbox[2] = px
+                if py > fp_bbox[3]:
+                    fp_bbox[3] = py
+
             footprints.append(fp_obj)
             # Reference/Value fields become text items on their layer.
             for pname in ("Reference", "Value"):
@@ -777,6 +789,8 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                             edge_segments.append([(float(x), float(y)) for x, y in g_item["points"]])
                         graphics.append(g_item)
                         add_pts(bbox_pts)
+                        for bx, by in bbox_pts:
+                            fp_add(float(bx), float(by))
                     if t_item:
                         if t_item["layer"] == "Edge.Cuts":
                             pass
@@ -847,6 +861,22 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                     pads.append(pad_obj)
                     fp_obj["padCount"] += 1
                     add_shape_bbox(px, py, pw, ph, pang)
+                    rad = math.radians(pang)
+                    ca = abs(math.cos(rad))
+                    sa = abs(math.sin(rad))
+                    hw = (pw * ca + ph * sa) / 2
+                    hh = (pw * sa + ph * ca) / 2
+                    fp_add(px - hw, py - hh)
+                    fp_add(px + hw, py + hh)
+            if fp_bbox[0] != float("inf"):
+                fp_obj["bbox"] = {
+                    "x": round(fp_bbox[0], 3),
+                    "y": round(fp_bbox[1], 3),
+                    "w": round(fp_bbox[2] - fp_bbox[0], 3),
+                    "h": round(fp_bbox[3] - fp_bbox[1], 3),
+                }
+            else:
+                fp_obj["bbox"] = {"x": round(fx - 1, 3), "y": round(fy - 1, 3), "w": 2.0, "h": 2.0}
         elif kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_text"):
             layer = sx.atom(sx.child(node, "layer"), 1, "Edge.Cuts") or "Edge.Cuts"
             uid = sx.atom(sx.child(node, "uuid"), 1, "") or f"gr:{len(graphics)}"
