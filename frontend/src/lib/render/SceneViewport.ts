@@ -1476,7 +1476,8 @@ export class SceneViewport {
       const labelContainer = new Container();
       labelContainer.position.set(label.x, label.y);
       labelContainer.rotation = rot;
-      const t = makeText(label.text, label.fontSize || 1.27, color, {
+      const fontSize = label.fontSize || 1.27;
+      const t = makeText(label.text, fontSize, color, {
         font: FONT_MONO,
         weight: isGlobal || isHier ? '600' : '500',
         ax,
@@ -1486,34 +1487,53 @@ export class SceneViewport {
       const h = Math.max(1.0, t.height) + 0.35;
       const bg = new Graphics();
       if (isGlobal || isHier) {
-        const x0 = ax === 1 ? -w : ax === 0 ? 0 : -w / 2;
-        const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
+        // Ports (global/hierarchical labels): symmetric horizontal and vertical
+        // padding around the text, with text centred inside the port shape so
+        // the first character never touches the left edge.
+        const padX = Math.max(0.45, fontSize * 0.55);
+        const padY = Math.max(0.22, fontSize * 0.26);
+        const pw = Math.max(1.0, t.width) + padX * 2;
+        const ph = Math.max(1.0, t.height) + padY * 2;
+        const x0 = ax === 1 ? -pw : ax === 0 ? 0 : -pw / 2;
+        const y0 = ay === 1 ? -ph : ay === 0 ? 0 : -ph / 2;
+        t.anchor.set(0.5, 0.5);
+        t.position.set(x0 + pw / 2, y0 + ph / 2);
         // Subtle opaque tint (not a saturated fill): keeps the label text high
         // contrast on both dark and light schematic paper.
-        bg.roundRect(x0, y0, w, h, 0.45).fill({
+        bg.roundRect(x0, y0, pw, ph, 0.4).fill({
           color: mixColor(theme.paper, color, isGlobal ? 0.1 : 0.08),
           alpha: 1,
         });
-        bg.roundRect(x0, y0, w, h, 0.45).stroke({
+        bg.roundRect(x0, y0, pw, ph, 0.4).stroke({
           width: 0.16,
           color: hexToNum(color),
           alpha: 0.9,
         });
         labelContainer.addChild(bg);
+        this.labelHitBoxes.push({
+          label,
+          cx: label.x,
+          cy: label.y,
+          w: pw + 0.6,
+          h: ph + 0.5,
+          rot,
+          ax,
+          ay,
+        });
+      } else {
+        this.labelHitBoxes.push({
+          label,
+          cx: label.x,
+          cy: label.y,
+          w: w + 0.6,
+          h: h + 0.5,
+          rot,
+          ax,
+          ay,
+        });
       }
       labelContainer.addChild(t);
       texts.addChild(labelContainer);
-      // Approximate hit box.
-      this.labelHitBoxes.push({
-        label,
-        cx: label.x,
-        cy: label.y,
-        w: w + 0.6,
-        h: h + 0.5,
-        rot,
-        ax,
-        ay,
-      });
     }
 
     // Schematic texts (notes)
@@ -1726,19 +1746,29 @@ export class SceneViewport {
         const c = new Container();
         c.position.set(label.x, label.y);
         c.rotation = rot;
-        const t = makeText(label.text, label.fontSize || 1.27, theme.text, {
+        const fontSize = label.fontSize || 1.27;
+        const isPort = label.kind === 'global' || label.kind === 'hierarchical';
+        const t = makeText(label.text, fontSize, theme.text, {
           font: FONT_MONO,
           weight: '700',
           ax,
           ay,
         });
-        const w = Math.max(1.0, t.width) + 0.9;
-        const h = Math.max(1.0, t.height) + 0.45;
-        const x0 = ax === 1 ? -w : ax === 0 ? 0 : -w / 2;
-        const y0 = ay === 1 ? -h : ay === 0 ? 0 : -h / 2;
+        let pw = Math.max(1.0, t.width) + 0.9;
+        let ph = Math.max(1.0, t.height) + 0.45;
+        if (isPort) {
+          const padX = Math.max(0.45, fontSize * 0.55);
+          const padY = Math.max(0.22, fontSize * 0.26);
+          pw = Math.max(1.0, t.width) + padX * 2;
+          ph = Math.max(1.0, t.height) + padY * 2;
+          t.anchor.set(0.5, 0.5);
+        }
+        const x0 = ax === 1 ? -pw : ax === 0 ? 0 : -pw / 2;
+        const y0 = ay === 1 ? -ph : ay === 0 ? 0 : -ph / 2;
+        if (isPort) t.position.set(x0 + pw / 2, y0 + ph / 2);
         const bg = new Graphics();
-        bg.roundRect(x0, y0, w, h, 0.45).fill({ color: mixColor(theme.paper, colorHex, 0.24), alpha: 1 });
-        bg.roundRect(x0, y0, w, h, 0.45).stroke({ width: 0.045, color, alpha: 1 });
+        bg.roundRect(x0, y0, pw, ph, 0.4).fill({ color: mixColor(theme.paper, colorHex, 0.24), alpha: 1 });
+        bg.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: 0.045, color, alpha: 1 });
         c.addChild(bg);
         c.addChild(t);
         overlayTexts.addChild(c);
