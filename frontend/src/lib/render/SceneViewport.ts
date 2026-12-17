@@ -341,6 +341,18 @@ function mixHexString(a: string, b: string, t: number): string {
   return '#' + mixColor(a, b, t).toString(16).padStart(6, '0');
 }
 
+/** Highlight outline color: light in dark theme, dark in light theme. */
+function highlightEdgeHex(colorHex: string, mode: 'dark' | 'light'): string {
+  return mode === 'light' ? mixHexString(colorHex, '#000000', 0.4) : mixHexString(colorHex, '#ffffff', 0.55);
+}
+
+/** Highlight fill/core color: saturated in dark theme, lighter in light theme. */
+function highlightFillHex(colorHex: string, _mode: 'dark' | 'light'): string {
+  // Light theme keeps the clean highlight color for fills; only the outline is
+  // darkened so red highlights stay red instead of turning pastel pink.
+  return colorHex;
+}
+
 /** Track net names sit inside the copper: height is 70% of track width. */
 function trackLabelFontSize(trackWidth: number): number {
   return Math.max(0.02, trackWidth * 0.7);
@@ -787,6 +799,7 @@ export class SceneViewport {
           Math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1]),
       );
     const placed: { x1: number; y1: number; x2: number; y2: number }[] = [];
+    const themeMode = state.theme.mode;
     // Pads first: if a pad has enough space, its net name sits inside it.
     const labelPads = scene.pads
       .filter((pad) => pad.net != null && highlightMap.has(pad.net) && pad.layers.some((l) => visibleLayers.has(l)))
@@ -796,12 +809,13 @@ export class SceneViewport {
       const colorHex = highlightMap.get(pad.net);
       const name = highlightNames.get(pad.net) || pad.netName || '';
       if (!colorHex || !name) continue;
+      const fillHex = highlightFillHex(colorHex, themeMode);
       this.addPadLabel(
         this.pcbOverlayLabels,
         pad,
         name,
-        readableTextOn(colorHex),
-        { color: colorHex, width: 1.5 },
+        readableTextOn(fillHex),
+        { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
         placed,
         2.5,
       );
@@ -812,6 +826,7 @@ export class SceneViewport {
       const name = highlightNames.get(tr.net);
       if (!colorHex || !name) continue;
       const fontSizeWorld = trackLabelFontSize(tr.width);
+      const fillHex = highlightFillHex(colorHex, themeMode);
       this.addTrackLabelAlong(
         this.pcbOverlayLabels,
         name,
@@ -819,8 +834,8 @@ export class SceneViewport {
         tr.start[1],
         tr.end[0],
         tr.end[1],
-        readableTextOn(colorHex),
-        { color: colorHex, width: 1.5 },
+        readableTextOn(fillHex),
+        { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
         fontSizeWorld,
         placed,
         2.5,
@@ -2135,14 +2150,17 @@ export class SceneViewport {
     if (hasHighlight) {
       const hl = (netId: number | null | undefined): string | null =>
         netId != null ? highlightMap.get(netId) ?? null : null;
+      const edgeWidth = theme.mode === 'light' ? 0.055 : 0.035;
 
-      // Wires: opaque two-tone stroke (bright outline + solid core). Overlaps
+      // Wires: opaque two-tone stroke (outer outline + solid core). Overlaps
       // at corners stay clean because nothing is alpha-blended per segment.
+      // In light theme the outline is darker and the core lighter for contrast
+      // against light schematic paper.
       for (const wire of scene.wires) {
         const colorHex = hl(wire.net);
         if (!colorHex || wire.points.length < 2) continue;
-        const color = hexToNum(colorHex);
-        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const baseW = wire.width > 0 ? wire.width : 0.2;
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
@@ -2156,11 +2174,11 @@ export class SceneViewport {
       for (const j of scene.junctions) {
         const colorHex = hl(j.net);
         if (!colorHex) continue;
-        const color = hexToNum(colorHex);
-        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const r = j.diameter > 0 ? j.diameter / 2 : 0.48;
         overlay.circle(j.x, j.y, r).fill({ color, alpha: 1 });
-        overlay.circle(j.x, j.y, r + 0.03).stroke({ width: 0.035, color: bright, alpha: 1 });
+        overlay.circle(j.x, j.y, r + 0.03).stroke({ width: edgeWidth, color: bright, alpha: 1 });
       }
 
       // Labels
@@ -2195,16 +2213,18 @@ export class SceneViewport {
         const y0 = ay === 1 ? -ph : ay === 0 ? 0 : -ph / 2;
         if (isPort) t.position.set(x0 + pw / 2, y0 + ph / 2);
         const bg = new Graphics();
-        const fillColor = mixColor(theme.paper, colorHex, 0.24);
+        const fillColor = mixColor(theme.paper, colorHex, theme.mode === 'light' ? 0.15 : 0.24);
+        const outlineColor =
+          theme.mode === 'light' ? hexToNum(highlightEdgeHex(colorHex, theme.mode)) : color;
         const anchorSide = ax === 1 ? 'right' : ax === 0 ? 'left' : 'center';
         const portPts = isPort ? portShapePoints(label.shape, x0, y0, pw, ph, anchorSide) : null;
         if (portPts) {
           const flat = portPts.flatMap((p) => [p[0], p[1]]);
           bg.poly(flat, true).fill({ color: fillColor, alpha: 1 });
-          bg.poly(flat, true).stroke({ width: 0.045, color, alpha: 1, join: 'round' });
+          bg.poly(flat, true).stroke({ width: theme.mode === 'light' ? 0.055 : 0.045, color: outlineColor, alpha: 1, join: 'round' });
         } else {
           bg.roundRect(x0, y0, pw, ph, 0.4).fill({ color: fillColor, alpha: 1 });
-          bg.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: 0.045, color, alpha: 1 });
+          bg.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: theme.mode === 'light' ? 0.055 : 0.045, color: outlineColor, alpha: 1 });
         }
         c.addChild(bg);
         c.addChild(t);
@@ -2216,24 +2236,26 @@ export class SceneViewport {
         for (const pin of sym.pins) {
           const colorHex = hl(pin.net);
           if (!colorHex) continue;
-          const color = hexToNum(colorHex);
-          const bright = mixColor(colorHex, '#ffffff', 0.55);
+          const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+          const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
           if (!pin.hidden) {
             overlay.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
-            overlay.stroke({ width: 0.2, color, alpha: 1, cap: 'round' });
+            overlay.stroke({ width: 0.26, color: bright, alpha: 1, cap: 'round' });
+            overlay.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
+            overlay.stroke({ width: 0.12, color, alpha: 1, cap: 'round' });
           }
           overlay.circle(pin.x, pin.y, 0.3).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 0.44).stroke({ width: 0.035, color: bright, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.44).stroke({ width: edgeWidth, color: bright, alpha: 1 });
         }
       }
       for (const sheet of scene.sheets) {
         for (const pin of sheet.pins) {
           const colorHex = hl(pin.net);
           if (!colorHex) continue;
-          const color = hexToNum(colorHex);
-          const bright = mixColor(colorHex, '#ffffff', 0.55);
+          const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+          const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
           overlay.circle(pin.x, pin.y, 0.46).fill({ color, alpha: 1 });
-          overlay.circle(pin.x, pin.y, 0.66).stroke({ width: 0.04, color: bright, alpha: 1 });
+          overlay.circle(pin.x, pin.y, 0.66).stroke({ width: edgeWidth, color: bright, alpha: 1 });
         }
       }
     }
@@ -2743,74 +2765,77 @@ export class SceneViewport {
         const c = hl(arc.net);
         return c != null && visibleLayers.has(arc.layer) && arc.points.length >= 2;
       });
+      const light = theme.mode === 'light';
+      const pcbEdgeWidth = light ? 0.045 : 0.03;
 
-      // Zones: low fill emphasis plus a solid bright outline.
+      // Zones: low fill emphasis plus a solid outline.
       for (const z of scene.zones) {
         const colorHex = hl(z.net);
         if (!colorHex || !visibleLayers.has(z.layer) || z.points.length < 3) continue;
-        const color = hexToNum(colorHex);
-        const bright = mixColor(colorHex, '#ffffff', 0.5);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        overlay.poly(flat, true).fill({ color, alpha: 0.12 });
-        overlay.poly(flat, true).stroke({ width: 0.03, color: bright, alpha: 1 });
+        overlay.poly(flat, true).fill({ color, alpha: light ? 0.28 : 0.12 });
+        overlay.poly(flat, true).stroke({ width: light ? 0.05 : 0.03, color: bright, alpha: 1 });
       }
 
-      // Tracks & arcs: all outer bright outlines first, then solid cores, so
+      // Tracks & arcs: all outer outlines first, then solid cores, so
       // overlapping segments never punch holes in one another's outline.
+      const outlineExtra = light ? 0.08 : 0.06;
       for (const tr of visibleTracks) {
         const colorHex = hl(tr.net)!;
-        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
-        overlay.stroke({ width: w + 0.06, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: w + outlineExtra, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const arc of visibleArcs) {
         const colorHex = hl(arc.net)!;
-        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
-        overlay.stroke({ width: w + 0.06, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: w + outlineExtra, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const tr of visibleTracks) {
         const colorHex = hl(tr.net)!;
-        const color = hexToNum(colorHex);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
         overlay.stroke({ width: w, color, alpha: 1, cap: 'round' });
       }
       for (const arc of visibleArcs) {
         const colorHex = hl(arc.net)!;
-        const color = hexToNum(colorHex);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
         overlay.stroke({ width: w, color, alpha: 1, cap: 'round' });
       }
 
-      // Vias: solid disc with a thin bright rim.
+      // Vias: solid disc with a thin rim.
       for (const v of scene.vias) {
         const colorHex = hl(v.net);
         if (!colorHex) continue;
-        const color = hexToNum(colorHex);
-        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const r = v.size / 2;
         overlay.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color, alpha: 1 });
-        overlay.poly(circleFlat(v.x, v.y, r + 0.015, 48), true).stroke({ width: 0.03, color: bright, alpha: 1 });
+        overlay.poly(circleFlat(v.x, v.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
       }
 
-      // Pads: solid highlight shape with a bright outline; no translucent pad
+      // Pads: solid highlight shape with an outline; no translucent pad
       // fill so the pad/track overlap stays uniform.
       for (const pad of scene.pads) {
         const colorHex = hl(pad.net);
         if (!colorHex) continue;
         if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
-        const color = hexToNum(colorHex);
-        const bright = mixColor(colorHex, '#ffffff', 0.55);
+        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         if (pad.shape === 'circle') {
           const r = Math.max(pad.w, pad.h) / 2;
           overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 1 });
-          overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 48), true).stroke({ width: 0.03, color: bright, alpha: 1 });
+          overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
         } else {
           const local =
             pad.shape === 'oval'
@@ -2818,7 +2843,7 @@ export class SceneViewport {
               : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
           const pts = transformPoints(local, pad.x, pad.y, pad.angle);
           overlay.poly(pts, true).fill({ color, alpha: 1 });
-          overlay.poly(pts, true).stroke({ width: 0.03, color: bright, alpha: 1 });
+          overlay.poly(pts, true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
         }
       }
 
