@@ -12,12 +12,19 @@ from typing import Any
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, load_settings
 from .events import EventHub, watch_projects
 from .service import ProjectManager
+from kicad.library import (
+    get_footprint_preview,
+    get_symbol_preview,
+    library_index,
+    list_footprints,
+    list_symbols,
+)
 
 logger = logging.getLogger("kicad_viewer")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -240,9 +247,112 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.exception("Project load failed")
             return error_response(422, "parse_error", str(exc))
 
+    # --- KiCad library explorer -----------------------------------------
+    def _project_dir(request: Request, project: str | None) -> tuple[Path | None, JSONResponse | None]:
+        if not project:
+            return None, error_response(400, "missing_project", "project query parameter is required")
+        mgr = manager(request)
+        try:
+            return mgr.resolve_project_dir(project), None
+        except KeyError:
+            return None, error_response(404, "project_not_found", f"Project not found: {project}")
+
+    @app.get("/api/libraries")
+    async def libraries(request: Request, project: str | None = Query(default=None)):
+        project_dir, err = _project_dir(request, project)
+        if err is not None or project_dir is None:
+            return err
+        try:
+            data = library_index(project_dir, manager(request).roots)
+        except Exception as exc:
+            logger.exception("Library index failed")
+            return error_response(422, "library_error", str(exc))
+        return {"projectId": project, "directory": str(project_dir), **data}
+
+    @app.get("/api/libraries/symbols")
+    async def library_symbols(
+        request: Request,
+        library: str = Query(...),
+        project: str | None = Query(default=None),
+    ):
+        project_dir, err = _project_dir(request, project)
+        if err is not None or project_dir is None:
+            return err
+        try:
+            return list_symbols(project_dir, manager(request).roots, library)
+        except KeyError:
+            return error_response(404, "library_not_found", f"Symbol library not found: {library}")
+        except FileNotFoundError as exc:
+            return error_response(404, "library_not_found", str(exc))
+        except Exception as exc:
+            logger.exception("Library symbol listing failed")
+            return error_response(422, "library_error", str(exc))
+
+    @app.get("/api/libraries/symbol")
+    async def library_symbol(
+        request: Request,
+        library: str = Query(...),
+        symbol: str = Query(...),
+        project: str | None = Query(default=None),
+    ):
+        project_dir, err = _project_dir(request, project)
+        if err is not None or project_dir is None:
+            return err
+        try:
+            return get_symbol_preview(project_dir, manager(request).roots, library, symbol)
+        except KeyError:
+            return error_response(404, "symbol_not_found", f"Symbol not found: {symbol}")
+        except FileNotFoundError as exc:
+            return error_response(404, "library_not_found", str(exc))
+        except Exception as exc:
+            logger.exception("Symbol preview failed")
+            return error_response(422, "library_error", str(exc))
+
+    @app.get("/api/libraries/footprints")
+    async def library_footprints(
+        request: Request,
+        library: str = Query(...),
+        project: str | None = Query(default=None),
+    ):
+        project_dir, err = _project_dir(request, project)
+        if err is not None or project_dir is None:
+            return err
+        try:
+            return list_footprints(project_dir, manager(request).roots, library)
+        except KeyError:
+            return error_response(404, "library_not_found", f"Footprint library not found: {library}")
+        except FileNotFoundError as exc:
+            return error_response(404, "library_not_found", str(exc))
+        except Exception as exc:
+            logger.exception("Footprint listing failed")
+            return error_response(422, "library_error", str(exc))
+
+    @app.get("/api/libraries/footprint")
+    async def library_footprint(
+        request: Request,
+        library: str = Query(...),
+        footprint: str = Query(...),
+        project: str | None = Query(default=None),
+    ):
+        project_dir, err = _project_dir(request, project)
+        if err is not None or project_dir is None:
+            return err
+        try:
+            return get_footprint_preview(project_dir, manager(request).roots, library, footprint)
+        except KeyError:
+            return error_response(404, "footprint_not_found", f"Footprint not found: {footprint}")
+        except FileNotFoundError as exc:
+            return error_response(404, "library_not_found", str(exc))
+        except Exception as exc:
+            logger.exception("Footprint preview failed")
+            return error_response(422, "library_error", str(exc))
+
     # Static frontend (production build).
     dist = settings.frontend_dist
     if dist.exists() and (dist / "index.html").exists():
+        @app.get("/library", include_in_schema=False)
+        async def library_page():
+            return FileResponse(dist / "index.html")
         app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
     else:
         @app.get("/")

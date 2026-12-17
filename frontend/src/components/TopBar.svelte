@@ -42,6 +42,13 @@
     return `${p.starred ? '★ ' : ''}${p.title} — ${p.id}${p.current ? ' (current)' : ''}`;
   }
 
+  function openLibraryWindow() {
+    const params = new URLSearchParams();
+    if (app.projectId) params.set('project', app.projectId);
+    const qs = params.toString();
+    window.open(`/library${qs ? `?${qs}` : ''}`, '_blank', 'noopener');
+  }
+
   function onProjectChange(e: Event) {
     const select = e.currentTarget as HTMLSelectElement;
     const value = select.value;
@@ -120,6 +127,14 @@
   </div>
 
   <div class="topbar-actions">
+    <button
+      class="icon-btn text"
+      onclick={openLibraryWindow}
+      title="Explore KiCad symbols and footprints in a new window"
+    >
+      <Icon name="library" size={14} />
+      Library
+    </button>
     <div class="live-pill" class:saving={app.saving} title={`Realtime: ${liveText}`}>
       <span class="live-dot {app.liveStatus}"></span>
       <span>{liveText}</span>

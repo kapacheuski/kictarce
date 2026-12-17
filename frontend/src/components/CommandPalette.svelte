@@ -113,6 +113,18 @@
         run: () => app.openProjectBrowser(),
       },
       {
+        id: 'cmd-library',
+        category: 'Commands',
+        title: 'Open library explorer in new window',
+        sub: 'Browse KiCad symbol and footprint libraries',
+        icon: 'library',
+        run: () => {
+          const params = new URLSearchParams();
+          if (app.projectId) params.set('project', app.projectId);
+          window.open(`/library${params.toString() ? `?${params}` : ''}`, '_blank', 'noopener');
+        },
+      },
+      {
         id: 'cmd-shortcuts',
         category: 'Commands',
         title: 'Keyboard shortcuts',
