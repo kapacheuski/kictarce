@@ -42,12 +42,69 @@ export interface ImportInfo {
   internalDir: string | null;
   gitAvailable: boolean;
   maxUploadBytes: number;
+  githubConfigured?: boolean;
+  githubMode?: string;
 }
 
 export interface ImportResult {
   ok: boolean;
   folder: string;
   projects: string[];
+  repo?: GitHubRepo;
+}
+
+export interface GitHubAuthInfo {
+  configured: boolean;
+  mode: 'app' | 'stored_token' | 'env_token' | 'none' | string;
+  appConfigured: boolean;
+  hasStoredToken: boolean;
+  envTokenConfigured: boolean;
+  appInstallationId: string | null;
+  lastAppError: string | null;
+}
+
+export interface GitHubRepo {
+  folder: string;
+  url: string;
+  branch: string | null;
+  lastCommit: string | null;
+  lastChecked: string | null;
+  lastSynced: string | null;
+  lastError: string | null;
+  autoSync: boolean;
+  updatedAt?: string;
+  projects: string[];
+  exists: boolean;
+  isGitHub: boolean;
+}
+
+export interface GitHubStatus {
+  auth: GitHubAuthInfo;
+  pollInterval: number;
+  gitAvailable: boolean;
+  repos: GitHubRepo[];
+}
+
+export interface GitHubTestResult {
+  ok: boolean;
+  mode?: string;
+  source?: string;
+  account?: string;
+  login?: string;
+  name?: string;
+  scopes?: string;
+  message: string;
+}
+
+export interface GitHubSyncResult {
+  ok: boolean;
+  changed: boolean;
+  commit?: string | null;
+  previousCommit?: string | null;
+  error?: string | null;
+  repo?: GitHubRepo;
+  status?: GitHubStatus;
+  results?: GitHubSyncResult[];
 }
 
 export interface NetInfo {

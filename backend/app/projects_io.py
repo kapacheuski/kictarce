@@ -53,6 +53,10 @@ def validate_git_url(url: str) -> str:
             raise ImportValidationError("Repository URL is missing a host")
         if parsed.scheme == "file" and not parsed.path:
             raise ImportValidationError("Local repository URL is missing a path")
+        if parsed.username or parsed.password:
+            raise ImportValidationError(
+                "Do not embed credentials in the repository URL; configure a GitHub token or GitHub App instead"
+            )
         return url
     # SCP-style SSH URL: git@github.com:user/repo.git
     if re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:.+$", url):
@@ -134,6 +138,7 @@ def import_git_project(
     folder: str | None,
     internal_dir: Path,
     manager: ProjectManager,
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, object]:
     url = validate_git_url(url)
     branch = validate_git_branch(branch)
@@ -151,6 +156,8 @@ def import_git_project(
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+    if extra_env:
+        env.update(extra_env)
     try:
         try:
             result = subprocess.run(

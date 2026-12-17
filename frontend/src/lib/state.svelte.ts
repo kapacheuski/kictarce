@@ -94,6 +94,7 @@ export class AppState {
   starredProjects = $state<string[]>([]);
   projectBrowserOpen = $state(false);
   importDialogOpen = $state(false);
+  githubDialogOpen = $state(false);
   showMismatchReport = $state(false);
   project = $state.raw<ProjectDetail | null>(null);
   schScene = $state.raw<SchematicScene | null>(null);
@@ -285,6 +286,14 @@ export class AppState {
 
   closeImportDialog(): void {
     this.importDialogOpen = false;
+  }
+
+  openGithubDialog(): void {
+    this.githubDialogOpen = true;
+  }
+
+  closeGithubDialog(): void {
+    this.githubDialogOpen = false;
   }
 
   openMismatchReport(): void {

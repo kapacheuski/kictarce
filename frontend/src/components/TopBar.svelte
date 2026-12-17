@@ -155,6 +155,16 @@
       <Icon name="library" size={14} />
       Library
     </button>
+    {#if auth.canImport}
+      <button
+        class="icon-btn text"
+        onclick={() => app.openGithubDialog()}
+        title="GitHub connection and repository sync"
+      >
+        <Icon name="github" size={14} />
+        GitHub
+      </button>
+    {/if}
     <div class="live-pill" class:saving={app.saving} title={`Realtime: ${liveText}`}>
       <span class="live-dot {app.liveStatus}"></span>
       <span>{liveText}</span>

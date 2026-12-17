@@ -28,8 +28,9 @@ from .auth import (
     LastAdminError,
     LoginThrottle,
 )
-from .config import Settings, load_settings, resolve_auth_db
+from .config import Settings, load_settings, resolve_auth_db, resolve_sync_db
 from .events import EventHub, watch_projects
+from .github_sync import GitHubSyncService, SyncStore
 from .projects_io import (
     MAX_UPLOAD_BYTES,
     ImportConflictError,
@@ -116,20 +117,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                 logger.info("Authentication enabled (SQLite store: %s)", store.db_path)
         app.state.auth = store
+
+        sync_service: GitHubSyncService | None = None
+        sync_store: SyncStore | None = None
+        if settings.internal_dir is not None or settings.sync_db is not None:
+            sync_store = SyncStore(resolve_sync_db(settings))
+            sync_store.init()
+            if settings.internal_dir is not None:
+                sync_service = GitHubSyncService(settings, sync_store, settings.internal_dir, manager, hub)
+                sync_service.discover_existing()
+                logger.info("GitHub sync store: %s", sync_store.db_path)
+        app.state.github = sync_service
+        app.state.sync_store = sync_store
+
         stop_event = asyncio.Event()
         watcher_task: asyncio.Task | None = None
+        poll_task: asyncio.Task | None = None
         if settings.watch:
             watcher_task = asyncio.create_task(watch_projects(manager, hub, stop_event))
+        if sync_service is not None and settings.github_poll_interval > 0:
+            poll_task = asyncio.create_task(sync_service.poll_loop(stop_event))
         try:
             yield
         finally:
             stop_event.set()
-            if watcher_task is not None:
-                watcher_task.cancel()
-                try:
-                    await watcher_task
-                except (asyncio.CancelledError, Exception):
-                    pass
+            for task in (watcher_task, poll_task):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):
+                        pass
 
     app = FastAPI(title="KicTarce", version=VERSION, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=800)
@@ -146,6 +164,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def auth_store(request: Request) -> AuthStore | None:
         return getattr(request.app.state, "auth", None)
+
+    def github_service(request: Request) -> GitHubSyncService | None:
+        return getattr(request.app.state, "github", None)
 
     def error_response(status: int, code: str, message: str) -> JSONResponse:
         return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
@@ -461,11 +482,127 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if guard is not None:
             return guard
         internal = _internal_projects_dir(request)
+        service = github_service(request)
+        auth_info = service.auth_info() if service is not None else {"configured": False, "mode": "none"}
         return {
             "internalDir": str(internal) if internal is not None else None,
             "gitAvailable": shutil.which("git") is not None,
             "maxUploadBytes": MAX_UPLOAD_BYTES,
+            "githubConfigured": bool(auth_info.get("configured")),
+            "githubMode": auth_info.get("mode", "none"),
         }
+
+    # --- GitHub connection and repository sync --------------------------
+    def _empty_github_status() -> dict[str, Any]:
+        return {
+            "auth": {
+                "configured": False,
+                "mode": "none",
+                "appConfigured": False,
+                "hasStoredToken": False,
+                "envTokenConfigured": False,
+                "appInstallationId": None,
+                "lastAppError": None,
+            },
+            "pollInterval": 0,
+            "gitAvailable": shutil.which("git") is not None,
+            "repos": [],
+        }
+
+    @app.get("/api/github/status")
+    async def github_status(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return _empty_github_status()
+        return service.status()
+
+    @app.post("/api/github/token")
+    async def github_set_token(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get("token"), str):
+            return error_response(400, "bad_request", "Expected a JSON object with a token string")
+        try:
+            service.set_stored_token(payload["token"])
+        except ValueError as exc:
+            return error_response(422, "validation_error", str(exc))
+        return {"ok": True, "status": service.status()}
+
+    @app.delete("/api/github/token")
+    async def github_clear_token(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        service.set_stored_token(None)
+        return {"ok": True, "status": service.status()}
+
+    @app.post("/api/github/test")
+    async def github_test(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        return await asyncio.to_thread(service.test_connection)
+
+    @app.post("/api/github/sync")
+    async def github_sync_all(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        results = await service.sync_all(include_disabled=True)
+        return {"ok": all(r.get("ok") for r in results), "results": results, "status": service.status()}
+
+    @app.post("/api/github/repos/{folder:path}/sync")
+    async def github_sync_repo(folder: str, request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        try:
+            result = await service.sync_repo(folder)
+        except KeyError:
+            return error_response(404, "repo_not_found", f"Repository is not tracked: {folder}")
+        return {**result, "status": service.status()}
+
+    @app.patch("/api/github/repos/{folder:path}")
+    async def github_update_repo(folder: str, request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict) or not isinstance(payload.get("autoSync"), bool):
+            return error_response(400, "bad_request", "Expected a JSON object with autoSync boolean")
+        repo = service.store.update_repo(folder, auto_sync=payload["autoSync"])
+        if repo is None:
+            return error_response(404, "repo_not_found", f"Repository is not tracked: {folder}")
+        return {"ok": True, "repo": service.decorate_repo(repo)}
 
     @app.post("/api/projects/import/git")
     async def project_import_git(request: Request):
@@ -481,14 +618,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload = None
         if not isinstance(payload, dict):
             return error_response(400, "bad_request", "Expected a JSON object with repository url")
+        url_value = str(payload.get("url") or "")
+        branch_value = payload.get("branch") if isinstance(payload.get("branch"), str) else None
+        folder_value = payload.get("folder") if isinstance(payload.get("folder"), str) else None
+        service = github_service(request)
+        extra_env: dict[str, str] | None = None
+        if service is not None:
+            try:
+                extra_env = await asyncio.to_thread(service.git_env_for_url, url_value)
+            except Exception as exc:
+                logger.warning("Could not prepare GitHub credentials for clone: %s", exc)
         try:
             result = await asyncio.to_thread(
                 import_git_project,
-                str(payload.get("url") or ""),
-                payload.get("branch") if isinstance(payload.get("branch"), str) else None,
-                payload.get("folder") if isinstance(payload.get("folder"), str) else None,
+                url_value,
+                branch_value,
+                folder_value,
                 internal,
                 manager(request),
+                extra_env,
             )
         except ImportConflictError as exc:
             return error_response(409, "folder_exists", str(exc))
@@ -497,6 +645,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             logger.exception("Git project import failed")
             return error_response(500, "import_failed", str(exc))
+        if service is not None:
+            try:
+                repo = await asyncio.to_thread(
+                    service.register_repo,
+                    str(result.get("folder") or ""),
+                    url_value,
+                    branch_value,
+                )
+                result["repo"] = service.decorate_repo(repo)
+            except Exception as exc:
+                logger.exception("Git project imported but could not be registered for sync: %s", exc)
         return {"ok": True, **result}
 
     @app.post("/api/projects/import/upload")

@@ -123,6 +123,14 @@
               icon: 'plus',
               run: () => app.openImportDialog(),
             },
+            {
+              id: 'cmd-github-sync',
+              category: 'Commands',
+              title: 'GitHub sync settings…',
+              sub: 'Connect GitHub and manage tracked repositories',
+              icon: 'github',
+              run: () => app.openGithubDialog(),
+            },
           ]
         : []),
       {

@@ -130,6 +130,49 @@ login fails behind an unusual proxy; otherwise leave it unset. User management
 (`/api/auth/users`) requires an admin session, and project import endpoints are
 admin-only once authentication is enabled.
 
+### GitHub sync
+
+Admin users get a **GitHub** button in the top bar (and command palette). The
+viewer tracks every Git repository imported through **Add project → Git
+repository** (including repositories cloned before this feature) and checks it
+for new commits on a schedule (`KICTARCE_GITHUB_POLL_INTERVAL`, default 60
+seconds). When a pushed commit is found, the server runs a shallow
+`git fetch` + `git reset --hard FETCH_HEAD` in the internal projects folder,
+invalidates the project cache, and publishes `project.changed` over SSE. Open
+viewers reload the schematic/PCB automatically while keeping their camera and
+selection.
+
+Connection options (configured as admin):
+
+- **Personal access token** — paste it in the GitHub dialog or set
+  `KICTARCE_GITHUB_TOKEN` (or `GITHUB_TOKEN`). For private repositories a
+  fine-grained token with **Repository contents: Read-only** (plus Metadata:
+  Read-only) is enough. The dialog token is stored in `/data/sync.db` (mode
+  0600 in the persistent data volume), never returned by the API and never
+  stored in `.git/config`.
+- **GitHub App** — set on the server for automatic installation-token refresh:
+  ```env
+  KICTARCE_GITHUB_APP_ID=123456
+  KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional; auto-detected if omitted
+  KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
+  ```
+  Create the app in GitHub → Settings → Developer settings → GitHub Apps,
+  disable the webhook, grant **Repository permissions → Contents: Read-only**
+  (Metadata is included), install it on the repository/org, download a private
+  key, and put the PEM file somewhere readable by the container (for example in
+  the `/data` volume). `KICTARCE_GITHUB_APP_PRIVATE_KEY` accepts inline PEM with
+  `\n` escapes as an alternative. When an App is configured it takes priority
+  over stored/env tokens.
+- **Public repositories** work without any credentials; the viewer uses
+  `git ls-remote` over HTTPS to detect updates. Private repositories need one of
+  the options above.
+
+The GitHub dialog shows tracked repositories, last commit, last check/update
+time, errors, an **Auto** toggle per repository, **Sync now**, **Sync all**, and
+**Test connection**. The background poller runs even when `VIEWER_WATCH=0`;
+set `KICTARCE_GITHUB_POLL_INTERVAL=0` to disable automatic polling and sync
+manually only.
+
 ### Development
 
 ```bash
@@ -176,6 +219,9 @@ The viewer runtime itself does not need `kicad-cli`.
   hashes/signatures.
 - Filesystem watcher (`watchfiles`) with debounce/filtering and SSE
   `project.changed` / `parse.error` events; state/signature invalidation.
+- GitHub sync: tracked Git imports, background polling (default 60s), manual
+  sync, personal-access-token and GitHub App authentication, shallow
+  fetch/reset updates, and automatic SSE refresh of open viewers.
 
 **Frontend**
 

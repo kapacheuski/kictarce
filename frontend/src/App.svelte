@@ -14,6 +14,7 @@
   import MismatchReport from './components/MismatchReport.svelte';
   import ChangePasswordDialog from './components/ChangePasswordDialog.svelte';
   import UserManagementDialog from './components/UserManagementDialog.svelte';
+  import GitHubDialog from './components/GitHubDialog.svelte';
   import Icon from './components/Icon.svelte';
 
   const shortcuts = [
@@ -83,6 +84,10 @@
         app.closeImportDialog();
         return;
       }
+      if (app.githubDialogOpen) {
+        app.closeGithubDialog();
+        return;
+      }
       if (app.projectBrowserOpen) {
         app.closeProjectBrowser();
         return;
@@ -112,6 +117,7 @@
       app.projectBrowserOpen ||
       app.showMismatchReport ||
       app.importDialogOpen ||
+      app.githubDialogOpen ||
       auth.passwordDialogOpen ||
       auth.usersDialogOpen
     )
@@ -221,6 +227,9 @@
   {/if}
   {#if app.importDialogOpen}
     <ProjectImportDialog />
+  {/if}
+  {#if app.githubDialogOpen && auth.canImport}
+    <GitHubDialog />
   {/if}
   {#if app.showMismatchReport && app.linkMap}
     <MismatchReport />

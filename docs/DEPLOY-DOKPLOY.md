@@ -80,6 +80,24 @@ image includes `git` for Git imports.
    UI using **Add project** (Git clone or ZIP upload). `VIEWER_WATCH=0`
    disables live file watching if you do not want it.
 
+   Optional **GitHub auto-sync** for projects imported from Git:
+
+   ```env
+   # seconds between checks; 0 disables background polling (manual sync still works)
+   KICTARCE_GITHUB_POLL_INTERVAL=60
+   # Option A: personal access token (or paste it in the viewer's GitHub dialog)
+   # KICTARCE_GITHUB_TOKEN=github_pat_...
+   # Option B: GitHub App (Repository contents: Read-only, Metadata: Read-only)
+   # KICTARCE_GITHUB_APP_ID=123456
+   # KICTARCE_GITHUB_APP_INSTALLATION_ID=789012
+   # Put the downloaded .pem in the persistent /data volume (e.g. /data/github-app.pem)
+   # KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
+   ```
+
+   After deploy, open **GitHub** in the viewer top bar to see tracked repos,
+   test the connection, or paste a token. Pushed commits are pulled into the
+   internal projects folder and open viewers refresh automatically.
+
 4. Click **Deploy** (or **Rebuild** if the repository is already connected).
    Dokploy will build the bundled frontend, build the runtime image, and start
    the `kictarce` service.

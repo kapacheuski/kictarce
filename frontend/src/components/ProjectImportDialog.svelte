@@ -176,8 +176,16 @@
         {/if}
         <p class="import-hint">
           Clones with depth 1 into the internal projects folder. The repository must contain a
-          <code>.kicad_pro</code> or <code>.kicad_sch</code> file.
+          <code>.kicad_pro</code> or <code>.kicad_sch</code> file. GitHub repositories are tracked
+          for automatic updates after import; connect a token in <strong>GitHub</strong> settings for
+          private repositories or faster polling.
         </p>
+        {#if info?.githubConfigured === false}
+          <p class="import-warn">
+            <Icon name="info" size={13} /> No GitHub token configured — public repositories work, private
+            repositories need a token or GitHub App.
+          </p>
+        {/if}
         <footer class="import-actions">
           <button type="button" class="mini-btn" onclick={close} disabled={busy}>Cancel</button>
           <button type="submit" class="mini-btn active import-submit" disabled={busy || info?.gitAvailable === false}>

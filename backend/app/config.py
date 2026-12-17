@@ -25,6 +25,13 @@ class Settings:
     admin_password_hash: str | None = None
     session_days: int = 30
     cookie_secure: bool | None = None
+    # GitHub integration / repository sync.
+    sync_db: Path | None = None
+    github_token: str | None = None
+    github_app_id: str | None = None
+    github_app_installation_id: str | None = None
+    github_app_private_key: str | None = None
+    github_poll_interval: int = 0
 
 
 def resolve_auth_db(settings: Settings) -> Path:
@@ -33,6 +40,14 @@ def resolve_auth_db(settings: Settings) -> Path:
     if settings.internal_dir is not None:
         return (Path(settings.internal_dir).parent / "auth.db").resolve()
     return (Path.cwd() / "data" / "auth.db").resolve()
+
+
+def resolve_sync_db(settings: Settings) -> Path:
+    if settings.sync_db is not None:
+        return Path(settings.sync_db).expanduser().resolve()
+    if settings.internal_dir is not None:
+        return (Path(settings.internal_dir).parent / "sync.db").resolve()
+    return (Path.cwd() / "data" / "sync.db").resolve()
 
 
 def _auth_db_has_users(path: Path) -> bool:
@@ -95,6 +110,30 @@ def load_settings() -> Settings:
         session_days = 30
     cookie_secure = _parse_bool_env("KICTARCE_COOKIE_SECURE", None)
 
+    sync_db_raw = os.environ.get("KICTARCE_SYNC_DB", "").strip()
+    sync_db = Path(sync_db_raw).expanduser().resolve() if sync_db_raw else None
+    github_token = (
+        os.environ.get("KICTARCE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    ).strip() or None
+    github_app_id = os.environ.get("KICTARCE_GITHUB_APP_ID", "").strip() or None
+    github_app_installation_id = (
+        os.environ.get("KICTARCE_GITHUB_APP_INSTALLATION_ID", "").strip() or None
+    )
+    github_app_private_key: str | None = None
+    key_path = os.environ.get("KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH", "").strip()
+    key_inline = os.environ.get("KICTARCE_GITHUB_APP_PRIVATE_KEY", "").strip()
+    if key_path:
+        try:
+            github_app_private_key = Path(key_path).expanduser().read_text(encoding="utf-8")
+        except OSError:
+            github_app_private_key = None
+    elif key_inline:
+        github_app_private_key = key_inline.replace("\\n", "\n")
+    try:
+        github_poll_interval = max(0, int(os.environ.get("KICTARCE_GITHUB_POLL_INTERVAL", "60")))
+    except ValueError:
+        github_poll_interval = 60
+
     return Settings(
         roots=roots,
         host=os.environ.get("VIEWER_HOST", "0.0.0.0"),
@@ -108,4 +147,10 @@ def load_settings() -> Settings:
         admin_password_hash=admin_password_hash,
         session_days=session_days,
         cookie_secure=cookie_secure,
+        sync_db=sync_db,
+        github_token=github_token,
+        github_app_id=github_app_id,
+        github_app_installation_id=github_app_installation_id,
+        github_app_private_key=github_app_private_key,
+        github_poll_interval=github_poll_interval,
     )
