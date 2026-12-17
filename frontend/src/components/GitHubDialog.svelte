@@ -230,6 +230,16 @@
             </span>
           </div>
 
+          {#if status?.auth.partialAppConfig && status.auth.configHint}
+            <div class="gh-callout error">
+              <Icon name="warning" size={13} />
+              <div>
+                <strong>GitHub App configuration is incomplete</strong>
+                <span>{status.auth.configHint}</span>
+              </div>
+            </div>
+          {/if}
+
           {#if status?.auth.appConfigured}
             <div class="gh-callout ok">
               <Icon name="check" size={13} />
@@ -260,6 +270,17 @@
               <div>
                 <strong>Environment token configured</strong>
                 <span><code>KICTARCE_GITHUB_TOKEN</code> / <code>GITHUB_TOKEN</code> is used automatically.</span>
+              </div>
+            </div>
+          {:else if !status?.auth.appConfigured && !status?.auth.hasStoredToken && !status?.auth.envTokenConfigured && !status?.auth.partialAppConfig}
+            <div class="gh-callout info">
+              <Icon name="info" size={13} />
+              <div>
+                <strong>No GitHub connection configured</strong>
+                <span>
+                  Add a personal access token below, or set <code>KICTARCE_GITHUB_APP_ID</code> and
+                  <code>KICTARCE_GITHUB_APP_PRIVATE_KEY</code> (or <code>_PATH</code>) in Dokploy and redeploy.
+                </span>
               </div>
             </div>
           {/if}
@@ -551,6 +572,20 @@
     border: 1px solid rgba(255, 107, 116, 0.35);
     background: rgba(255, 107, 116, 0.08);
     color: var(--red);
+  }
+  .gh-callout.error > :global(svg) {
+    flex: 0 0 auto;
+    margin-top: 1px;
+  }
+  .gh-callout.info {
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text-muted);
+  }
+  .gh-callout.info > :global(svg) {
+    color: var(--accent);
+    flex: 0 0 auto;
+    margin-top: 1px;
   }
   .gh-callout strong {
     display: block;

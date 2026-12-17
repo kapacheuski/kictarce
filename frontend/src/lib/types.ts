@@ -61,6 +61,10 @@ export interface GitHubAuthInfo {
   envTokenConfigured: boolean;
   appInstallationId: string | null;
   lastAppError: string | null;
+  appIdConfigured?: boolean;
+  appPrivateKeyConfigured?: boolean;
+  partialAppConfig?: boolean;
+  configHint?: string | null;
 }
 
 export interface GitHubRepo {

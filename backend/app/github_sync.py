@@ -419,6 +419,20 @@ class GitHubSyncService:
             mode = "env_token"
         else:
             mode = "none"
+        app_id_set = bool(self.settings.github_app_id)
+        app_key_set = bool(self.settings.github_app_private_key)
+        partial = app_id_set != app_key_set
+        hint = None
+        if partial:
+            if app_id_set and not app_key_set:
+                hint = (
+                    "KICTARCE_GITHUB_APP_ID is set, but KICTARCE_GITHUB_APP_PRIVATE_KEY "
+                    "(or KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH) is missing or unreadable."
+                )
+            else:
+                hint = (
+                    "KICTARCE_GITHUB_APP_PRIVATE_KEY is set, but KICTARCE_GITHUB_APP_ID is missing."
+                )
         return {
             "configured": mode != "none",
             "mode": mode,
@@ -427,6 +441,10 @@ class GitHubSyncService:
             "envTokenConfigured": env_token,
             "appInstallationId": self.settings.github_app_installation_id if app else None,
             "lastAppError": self._app_error,
+            "appIdConfigured": app_id_set,
+            "appPrivateKeyConfigured": app_key_set,
+            "partialAppConfig": partial,
+            "configHint": hint,
         }
 
     def set_stored_token(self, token: str | None) -> None:

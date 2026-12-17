@@ -73,6 +73,16 @@ def _parse_bool_env(name: str, default: bool | None) -> bool | None:
     return default
 
 
+def _normalize_private_key(raw: str) -> str:
+    value = raw.strip()
+    # Tolerate values pasted with surrounding quotes in env editors.
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1].strip()
+    # Convert literal "\n" escapes (common in single-line env vars) and CRLF.
+    value = value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n").strip()
+    return value + "\n" if value and not value.endswith("\n") else value
+
+
 def load_settings() -> Settings:
     raw = os.environ.get("VIEWER_ROOTS", "").strip()
     if raw:
@@ -124,11 +134,13 @@ def load_settings() -> Settings:
     key_inline = os.environ.get("KICTARCE_GITHUB_APP_PRIVATE_KEY", "").strip()
     if key_path:
         try:
-            github_app_private_key = Path(key_path).expanduser().read_text(encoding="utf-8")
+            github_app_private_key = _normalize_private_key(
+                Path(key_path).expanduser().read_text(encoding="utf-8")
+            )
         except OSError:
             github_app_private_key = None
     elif key_inline:
-        github_app_private_key = key_inline.replace("\\n", "\n")
+        github_app_private_key = _normalize_private_key(key_inline)
     try:
         github_poll_interval = max(0, int(os.environ.get("KICTARCE_GITHUB_POLL_INTERVAL", "60")))
     except ValueError:
