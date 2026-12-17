@@ -97,12 +97,26 @@ image includes `git` for Git imports.
    After deploy, open **GitHub** in the viewer top bar to see tracked repos,
    test the connection, or paste a token. GitHub App credentials can also be
    entered directly in that dialog: enter the numeric App ID (installation ID
-   optional) and upload the downloaded `.pem` file. The key is validated and
-   stored atomically at `/data/github-app.pem` with mode `0600` in the private
-   `kictarce-data` volume; it is never returned by the API or written to
-   `.git/config`. Use the **Available repositories** section in that dialog to
-   list repos accessible to the App/token and add one with a single click.
-   Pushed commits are pulled into the internal projects folder and open viewers
+   optional) and upload the downloaded `.pem` file from your computer via
+   **Choose .pem** → **Save App** (no shell copy needed). KicTarce validates the
+   key and stores it atomically at `/data/github-app.pem` with mode `0600` in
+   the private `kictarce-data` volume; it is never returned by the API or
+   written to `.git/config`. To place the `.pem` manually on the server instead:
+
+   ```bash
+   sudo docker cp /path/to/private-key.pem \
+     kictrace-server-ssrrqt-kictarce-1:/data/github-app.pem
+   sudo docker exec -u root kictrace-server-ssrrqt-kictarce-1 \
+     sh -c 'chown 10001:10001 /data/github-app.pem && chmod 600 /data/github-app.pem'
+   ```
+
+   Then set `KICTARCE_GITHUB_APP_ID` and
+   `KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem` (and optionally
+   `KICTARCE_GITHUB_APP_INSTALLATION_ID`) before redeploying, or simply enter
+   the App ID in the GitHub dialog and click **Save App** without selecting a
+   file. Use the **Available repositories** section in that dialog to list
+   repos accessible to the App/token and add one with a single click. Pushed
+   commits are pulled into the internal projects folder and open viewers
    refresh automatically.
 
 4. Click **Deploy** (or **Rebuild** if the repository is already connected).

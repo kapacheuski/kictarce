@@ -192,6 +192,49 @@ KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
 # KICTARCE_GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----
 ```
 
+**Uploading the GitHub App private key (`.pem` certificate file) to the server**
+
+The downloaded `.pem` file must be present inside the server container. You can
+upload it in either of two ways:
+
+1. **From the browser (recommended, no server shell needed).** In KicTarce open
+   **GitHub → Connection → GitHub App credentials**, click **Choose .pem** and
+   select the file from your computer, enter the App ID, and click **Save App**.
+   The browser uploads the file to the KicTarce backend over the authenticated
+   admin API. KicTarce validates that it is an unencrypted RSA PEM key, writes
+   it atomically to `/data/github-app.pem` inside the persistent
+   `kictarce-data` volume with mode `0600` (owner UID `10001`), and clears cached
+   tokens. The key is never returned by the API, logged, or written to
+   `.git/config`. To rotate the key, upload a new `.pem`; to delete it, click
+   **Remove stored** in the same dialog.
+2. **Manually on the server (Docker / Dokploy).** If you prefer to place the
+   file from the command line, copy it into the container's persistent `/data`
+   volume and fix ownership/permissions:
+
+   ```bash
+   # Docker Compose (service name: kictarce)
+   docker compose --env-file deploy/.env -f deploy/docker-compose.yml \
+     cp /path/to/private-key.pem kictarce:/data/github-app.pem
+   docker compose --env-file deploy/.env -f deploy/docker-compose.yml \
+     exec -u root kictarce \
+     sh -c 'chown 10001:10001 /data/github-app.pem && chmod 600 /data/github-app.pem'
+
+   # Dokploy / plain container (use the actual container name)
+   sudo docker cp /path/to/private-key.pem \
+     kictrace-server-ssrrqt-kictarce-1:/data/github-app.pem
+   sudo docker exec -u root kictrace-server-ssrrqt-kictarce-1 \
+     sh -c 'chown 10001:10001 /data/github-app.pem && chmod 600 /data/github-app.pem'
+   ```
+
+   Then either:
+   - set `KICTARCE_GITHUB_APP_ID` (and optionally
+     `KICTARCE_GITHUB_APP_INSTALLATION_ID`) plus
+     `KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem` and redeploy,
+     **or**
+   - open the viewer **GitHub** dialog, enter the App ID and click **Save App**
+     without selecting a file — the existing `/data/github-app.pem` is detected
+     and reused.
+
 App credentials saved in the viewer override env-provided App credentials;
 removing them from the dialog falls back to env. When a GitHub App is
 configured it takes priority over personal/env tokens. The private key is never
