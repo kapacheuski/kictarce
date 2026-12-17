@@ -1,9 +1,9 @@
 services:
-  kitrace:
+  kictarce:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: kitrace:local
+    image: kictarce:local
     restart: unless-stopped
     ports:
       - "8091:8000"
@@ -14,4 +14,4 @@ services:
       # Read-only: the viewer never writes to KiCad project directories.
       - ${VIEWER_PROJECTS_DIR:-../..}:/projects:ro
     labels:
-      - "com.kitrace.service=kitrace"
+      - "com.kictarce.service=kictarce"

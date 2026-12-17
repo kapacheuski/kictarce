@@ -199,7 +199,7 @@ later, use a separate WebSocket channel and ephemeral in-memory presence map.
 - Reverse proxy (Caddy/Nginx/Traefik) must disable response buffering for
   `/api/events` and keep read timeout > heartbeat interval.
 - Bind only to the Tailscale/VPN interface or protect with auth middleware.
-- Persistent cache directory (e.g. `/var/cache/kitrace`) is optional;
+- Persistent cache directory (e.g. `/var/cache/kictarce`) is optional;
   cache can be rebuilt from source files.
 
 ## Acceptance tests

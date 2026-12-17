@@ -245,7 +245,7 @@ Concrete build order, tasks and exit criteria are in
 
 ## Open decisions
 
-1. **Repository owner/hosting:** private `kapacheuski/kitrace` initial
+1. **Repository owner/hosting:** private `kapacheuski/kictarce` initial
    plan; move to an organization account if this becomes shared company
    infrastructure.
 2. **UI framework:** Svelte 5 (recommended for smaller bundle) vs React

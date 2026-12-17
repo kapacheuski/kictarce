@@ -1,6 +1,6 @@
 # Third-party notices
 
-KiTrace is distributed under the MIT License (see [`LICENSE`](LICENSE)). It
+KicTarce is distributed under the MIT License (see [`LICENSE`](LICENSE)). It
 uses the following open-source libraries and tools; their licenses apply to
 those components:
 
@@ -27,7 +27,7 @@ those components:
 
 - KiCad file formats and documentation — <https://docs.kicad.org/>
 - KiCad is a trademark of the KiCad project / KiCad Services Corporation.
-  KiTrace is an independent viewer and is not affiliated with or endorsed by
+  KicTarce is an independent viewer and is not affiliated with or endorsed by
   the KiCad project.
 
 If you distribute binary builds or bundle dependencies, retain the license
