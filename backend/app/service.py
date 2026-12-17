@@ -300,6 +300,7 @@ class ProjectManager:
                         "datasheet": props.get("Datasheet", {}).get("value", ""),
                         "dnp": bool(sym.dnp),
                         "inBom": bool(sym.in_bom),
+                        "layer": "",
                         "sheets": [],
                     },
                 )
@@ -311,6 +312,7 @@ class ProjectManager:
                 fp = fp_by_ref.get(ref)
                 row["hasFootprint"] = bool(fp)
                 row["footprint"] = fp.get("libName") if fp else row["footprint"]
+                row["layer"] = fp.get("layer", "") if fp else ""
                 if fp and fp.get("dnp"):
                     row["dnp"] = True
         except Exception:

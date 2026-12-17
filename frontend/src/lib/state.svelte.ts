@@ -1068,6 +1068,9 @@ export class AppState {
       dnp: sym.dnp,
       pins: sym.pins.filter((p) => p.name || p.number).map((p) => ({ ref: sym.ref, pin: p.number, name: p.name })),
     };
+    if (this.highlighted.length) {
+      this.highlighted = [];
+    }
     this.syncUrl();
   }
 
@@ -1077,7 +1080,34 @@ export class AppState {
       // Still allow selecting schematic ref if board hasn't one.
       this.selectedRef = ref;
       const sym = this.schScene?.symbols.find((s) => s.ref === ref);
-      if (sym) this.selectSymbol(sym);
+      if (sym) {
+        this.selectSymbol(sym);
+        return;
+      }
+      // Symbol may live on another sheet (or be absent from the board): still
+      // replace any previous selection and clear net highlights.
+      const row = this.bom?.rows.find((r) => r.reference === ref);
+      this.selection = {
+        pane: 'schematic',
+        kind: 'symbol',
+        title: ref,
+        ref,
+        value: row?.value || '',
+        footprint: row?.footprint || '',
+        layer: row?.layer || '',
+        dnp: row?.dnp,
+        properties: row
+          ? {
+              Value: row.value || '—',
+              Footprint: row.footprint || '—',
+              Layer: row.layer || '—',
+              ...(row.mpn ? { MPN: row.mpn } : {}),
+              ...(row.manufacturer ? { Manufacturer: row.manufacturer } : {}),
+            }
+          : {},
+      };
+      if (this.highlighted.length) this.highlighted = [];
+      this.syncUrl();
       return;
     }
     this.selectFootprint(fp);
@@ -1101,6 +1131,9 @@ export class AppState {
       y: fp.y,
       layer: fp.layer,
     };
+    if (this.highlighted.length) {
+      this.highlighted = [];
+    }
     this.syncUrl();
   }
 

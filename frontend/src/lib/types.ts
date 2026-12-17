@@ -346,6 +346,7 @@ export interface PcbGraphic {
   strokeType: string;
   fill: boolean;
   net: number | null;
+  footprint?: string | null;
 }
 
 export interface PcbText {
@@ -456,6 +457,7 @@ export interface BomRow {
   datasheet: string;
   dnp: boolean;
   inBom: boolean;
+  layer?: string;
   sheets: string[];
   hasFootprint?: boolean;
 }

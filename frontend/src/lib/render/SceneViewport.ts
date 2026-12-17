@@ -1462,120 +1462,7 @@ export class SceneViewport {
 
     // Symbols
     for (const sym of scene.symbols) {
-      const dim = sym.dnp ? 0.55 : 1;
-      // shapes
-      for (const sh of sym.shapes) {
-        if (sh.type === 'polyline' && sh.points && sh.points.length) {
-          const flat = sh.points.flatMap((p) => [p[0], p[1]]);
-          const fillType = sh.fill || 'none';
-          if (fillType !== 'none') {
-            const fillColor = fillType === 'background' ? theme.symbolFill : theme.symbol;
-            content.poly(flat, true).fill({ color: hexToNum(fillColor), alpha: fillType === 'background' ? 0.92 : 0.25 });
-          }
-          content.moveTo(sh.points[0][0], sh.points[0][1]);
-          for (let i = 1; i < sh.points.length; i++) content.lineTo(sh.points[i][0], sh.points[i][1]);
-          content.stroke({
-            width: Math.max(0.17, sh.width || 0.18),
-            color: hexToNum(theme.symbol),
-            alpha: dim,
-            cap: 'round',
-            join: 'round',
-          });
-        } else if (sh.type === 'circle' && sh.x != null && sh.y != null) {
-          if (sh.fill && sh.fill !== 'none') {
-            content.circle(sh.x, sh.y, sh.radius || 0.1).fill({ color: hexToNum(theme.symbolFill), alpha: 0.9 });
-          }
-          content.circle(sh.x, sh.y, sh.radius || 0.1).stroke({
-            width: Math.max(0.15, sh.width || 0.16),
-            color: hexToNum(theme.symbol),
-            alpha: dim,
-          });
-        } else if (sh.type === 'text' && sh.text && sh.x != null && sh.y != null) {
-          const { ax, ay } = textAnchor(sh.justify || '');
-          const t = makeText(sh.text, sh.fontSize || 1.27, theme.symbolField, {
-            ax,
-            ay,
-            rotation: normalizeTextRotation(sh.angle || 0),
-          });
-          t.position.set(sh.x, sh.y);
-          texts.addChild(t);
-        }
-      }
-
-      // pins
-      const pinFontSize = 0.85;
-      const showPinText = sym.pins.length >= 5 && !sym.power;
-      for (const pin of sym.pins) {
-        if (pin.hidden) continue;
-        content.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
-        content.stroke({ width: 0.16, color: hexToNum(theme.pin), alpha: dim, cap: 'round' });
-        if (pin.net == null) {
-          content.circle(pin.x, pin.y, 0.16).fill({ color: hexToNum(theme.pin), alpha: dim * 0.85 });
-        }
-        if (showPinText) {
-          const dx = pin.ex - pin.x;
-          const dy = pin.ey - pin.y;
-          const len = Math.hypot(dx, dy) || 1;
-          const ux = dx / len;
-          const uy = dy / len;
-          if (pin.showName && pin.name) {
-            const tx = pin.ex + ux * 0.55;
-            const ty = pin.ey + uy * 0.55;
-            let ax = 0.5;
-            let ay = 0.5;
-            if (Math.abs(ux) > Math.abs(uy)) {
-              ax = ux > 0 ? 0 : 1;
-            } else {
-              ay = uy > 0 ? 0 : 1;
-              ax = 0.5;
-            }
-            const nt = makeText(pin.name, pinFontSize, theme.pinText, { font: FONT_MONO, weight: '400', ax, ay });
-            nt.position.set(tx, ty);
-            texts.addChild(nt);
-          }
-          if (pin.showNumber && pin.number) {
-            const mx = (pin.x + pin.ex) / 2 - uy * 0.35;
-            const my = (pin.y + pin.ey) / 2 + ux * 0.35;
-            const num = makeText(pin.number, 0.72, theme.pinText, { font: FONT_MONO, weight: '400', ax: 0.5, ay: 0.5 });
-            num.position.set(mx, my);
-            texts.addChild(num);
-          }
-        }
-      }
-
-      // Fields
-      for (const field of sym.fields) {
-        if (field.hidden || !field.value) continue;
-        if (field.name === 'Footprint' || field.name === 'Datasheet' || field.name === 'Description') continue;
-        const color =
-          field.name === 'Reference'
-            ? theme.ref || theme.text
-            : sym.power && field.name === 'Value'
-              ? theme.power
-              : field.name === 'Value'
-                ? theme.value || theme.symbolField
-                : theme.symbolField;
-        const { ax, ay } = textAnchor(field.justify || '');
-        const t = makeText(field.value, field.fontSize || 1.27, color, {
-          font: FONT_MONO,
-          weight: field.name === 'Reference' ? '600' : '400',
-          ax,
-          ay,
-          rotation: normalizeTextRotation(field.angle || 0),
-        });
-        t.position.set(field.x, field.y);
-        texts.addChild(t);
-      }
-
-      if (sym.dnp) {
-        const b = sym.bbox;
-        content
-          .moveTo(b.x, b.y)
-          .lineTo(b.x + b.w, b.y + b.h)
-          .moveTo(b.x + b.w, b.y)
-          .lineTo(b.x, b.y + b.h)
-          .stroke({ width: 0.32, color: hexToNum(this.lastState?.theme.selection || '#ff6b6b'), alpha: 0.85 });
-      }
+      this.drawSchematicSymbol(content, texts, sym, theme, sym.dnp ? 0.55 : 1);
     }
 
     // Labels
@@ -1645,6 +1532,128 @@ export class SceneViewport {
     this.applySchematicOverlay();
   }
 
+  private drawSchematicSymbol(
+    content: Graphics,
+    texts: Container,
+    sym: SchematicSymbol,
+    theme: CanvasPalette,
+    dim = 1,
+  ): void {
+    // shapes
+    for (const sh of sym.shapes) {
+      if (sh.type === 'polyline' && sh.points && sh.points.length) {
+        const flat = sh.points.flatMap((p) => [p[0], p[1]]);
+        const fillType = sh.fill || 'none';
+        if (fillType !== 'none') {
+          const fillColor = fillType === 'background' ? theme.symbolFill : theme.symbol;
+          content.poly(flat, true).fill({ color: hexToNum(fillColor), alpha: fillType === 'background' ? 0.92 : 0.25 });
+        }
+        content.moveTo(sh.points[0][0], sh.points[0][1]);
+        for (let i = 1; i < sh.points.length; i++) content.lineTo(sh.points[i][0], sh.points[i][1]);
+        content.stroke({
+          width: Math.max(0.17, sh.width || 0.18),
+          color: hexToNum(theme.symbol),
+          alpha: dim,
+          cap: 'round',
+          join: 'round',
+        });
+      } else if (sh.type === 'circle' && sh.x != null && sh.y != null) {
+        if (sh.fill && sh.fill !== 'none') {
+          content.circle(sh.x, sh.y, sh.radius || 0.1).fill({ color: hexToNum(theme.symbolFill), alpha: 0.9 });
+        }
+        content.circle(sh.x, sh.y, sh.radius || 0.1).stroke({
+          width: Math.max(0.15, sh.width || 0.16),
+          color: hexToNum(theme.symbol),
+          alpha: dim,
+        });
+      } else if (sh.type === 'text' && sh.text && sh.x != null && sh.y != null) {
+        const { ax, ay } = textAnchor(sh.justify || '');
+        const t = makeText(sh.text, sh.fontSize || 1.27, theme.symbolField, {
+          ax,
+          ay,
+          rotation: normalizeTextRotation(sh.angle || 0),
+        });
+        t.position.set(sh.x, sh.y);
+        texts.addChild(t);
+      }
+    }
+
+    // pins
+    const pinFontSize = 0.85;
+    const showPinText = sym.pins.length >= 5 && !sym.power;
+    for (const pin of sym.pins) {
+      if (pin.hidden) continue;
+      content.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
+      content.stroke({ width: 0.16, color: hexToNum(theme.pin), alpha: dim, cap: 'round' });
+      if (pin.net == null) {
+        content.circle(pin.x, pin.y, 0.16).fill({ color: hexToNum(theme.pin), alpha: dim * 0.85 });
+      }
+      if (showPinText) {
+        const dx = pin.ex - pin.x;
+        const dy = pin.ey - pin.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        if (pin.showName && pin.name) {
+          const tx = pin.ex + ux * 0.55;
+          const ty = pin.ey + uy * 0.55;
+          let ax = 0.5;
+          let ay = 0.5;
+          if (Math.abs(ux) > Math.abs(uy)) {
+            ax = ux > 0 ? 0 : 1;
+          } else {
+            ay = uy > 0 ? 0 : 1;
+            ax = 0.5;
+          }
+          const nt = makeText(pin.name, pinFontSize, theme.pinText, { font: FONT_MONO, weight: '400', ax, ay });
+          nt.position.set(tx, ty);
+          texts.addChild(nt);
+        }
+        if (pin.showNumber && pin.number) {
+          const mx = (pin.x + pin.ex) / 2 - uy * 0.35;
+          const my = (pin.y + pin.ey) / 2 + ux * 0.35;
+          const num = makeText(pin.number, 0.72, theme.pinText, { font: FONT_MONO, weight: '400', ax: 0.5, ay: 0.5 });
+          num.position.set(mx, my);
+          texts.addChild(num);
+        }
+      }
+    }
+
+    // Fields
+    for (const field of sym.fields) {
+      if (field.hidden || !field.value) continue;
+      if (field.name === 'Footprint' || field.name === 'Datasheet' || field.name === 'Description') continue;
+      const color =
+        field.name === 'Reference'
+          ? theme.ref || theme.text
+          : sym.power && field.name === 'Value'
+            ? theme.power
+            : field.name === 'Value'
+              ? theme.value || theme.symbolField
+              : theme.symbolField;
+      const { ax, ay } = textAnchor(field.justify || '');
+      const t = makeText(field.value, field.fontSize || 1.27, color, {
+        font: FONT_MONO,
+        weight: field.name === 'Reference' ? '600' : '400',
+        ax,
+        ay,
+        rotation: normalizeTextRotation(field.angle || 0),
+      });
+      t.position.set(field.x, field.y);
+      texts.addChild(t);
+    }
+
+    if (sym.dnp) {
+      const b = sym.bbox;
+      content
+        .moveTo(b.x, b.y)
+        .lineTo(b.x + b.w, b.y + b.h)
+        .moveTo(b.x + b.w, b.y)
+        .lineTo(b.x, b.y + b.h)
+        .stroke({ width: 0.32, color: hexToNum(this.lastState?.theme.selection || '#ff6b6b'), alpha: 0.85 });
+    }
+  }
+
   private applySchematicOverlay(): void {
     if (!this.scene || this.scene.kind !== 'schematic' || !this.lastState) return;
     const scene = this.scene;
@@ -1661,7 +1670,19 @@ export class SceneViewport {
       if (h.schId != null) highlightMap.set(h.schId, h.hex);
     }
     const hasHighlight = highlightMap.size > 0;
-    this.setDim(hasHighlight);
+    const selectedSymbols = state.selectedRef
+      ? scene.symbols.filter((sym) => sym.ref && sym.ref === state.selectedRef)
+      : [];
+    const hasComponentSelection = selectedSymbols.length > 0;
+    this.setDim(hasHighlight || hasComponentSelection);
+
+    // Component focus (BOM/probe): redraw the selected symbol bright above the
+    // dim veil so everything else is dimmed while the part stays readable.
+    if (!hasHighlight && hasComponentSelection) {
+      for (const sym of selectedSymbols) {
+        this.drawSchematicSymbol(overlay, overlayTexts, sym, theme, 1);
+      }
+    }
 
     if (hasHighlight) {
       const hl = (netId: number | null | undefined): string | null =>
@@ -2190,7 +2211,12 @@ export class SceneViewport {
       }
     }
     const hasHighlight = highlightMap.size > 0;
-    this.setDim(hasHighlight);
+    const selectedFp = state.selectedRef
+      ? scene.footprints.find((f) => f.ref === state.selectedRef)
+      : undefined;
+    const selectedPads = state.selectedRef ? this.padsByFootprint.get(state.selectedRef) || [] : [];
+    const hasComponentSelection = !!selectedFp || selectedPads.length > 0;
+    this.setDim(hasHighlight || hasComponentSelection);
     const visibleLayers = new Set<string>();
     for (const l of scene.layers) {
       const st = state.pcbAppearance?.layerStates[l.technicalName];
@@ -2294,8 +2320,131 @@ export class SceneViewport {
     // highlighted component pads (BOM click / component probe).
     if (state.selectedRef) {
       const color = hexToNum(theme.selection);
-      const fp = scene.footprints.find((f) => f.ref === state.selectedRef);
-      const selPads = this.padsByFootprint.get(state.selectedRef) || [];
+      const fp = selectedFp;
+      const selPads = selectedPads;
+      const layerColorHex = (tech: string): string =>
+        state.pcbAppearance?.layerStates[tech]?.color ||
+        this.pcbLayerByTech.get(tech)?.color ||
+        '#c8c8c8';
+
+      // Component focus without a net highlight: dim everywhere else, and
+      // redraw this footprint's own graphics, texts and pads bright above the
+      // veil so the selected part stays at full brightness.
+      if (!hasHighlight && hasComponentSelection) {
+        const fpId = fp?.id;
+        if (fpId) {
+          for (const gr of scene.graphics) {
+            if (gr.footprint !== fpId || !visibleLayers.has(gr.layer) || gr.points.length < 2) continue;
+            const c = hexToNum(layerColorHex(gr.layer));
+            const flat = gr.points.flatMap((p) => [p[0], p[1]]);
+            if (gr.fill) overlay.poly(flat, true).fill({ color: c, alpha: 1 });
+            if (gr.width > 0 || !gr.fill) {
+              overlay.moveTo(gr.points[0][0], gr.points[0][1]);
+              for (let i = 1; i < gr.points.length; i++) overlay.lineTo(gr.points[i][0], gr.points[i][1]);
+              overlay.stroke({
+                width: Math.max(0.06, gr.width || 0.12),
+                color: c,
+                alpha: 1,
+                cap: 'round',
+                join: 'round',
+              });
+            }
+          }
+          const filters = state.pcbAppearance?.filters;
+          for (const tx of scene.texts) {
+            if (tx.footprint !== fpId || !tx.text || !visibleLayers.has(tx.layer)) continue;
+            let groupKey = 'other';
+            if (tx.isReference || tx.field === 'Reference') groupKey = 'reference';
+            else if (tx.isValue || tx.field === 'Value') groupKey = 'value';
+            else if (tx.footprint) groupKey = 'footprint';
+            if (tx.hidden) groupKey = 'hidden';
+            const allow =
+              groupKey === 'reference'
+                ? filters?.references ?? true
+                : groupKey === 'value'
+                  ? filters?.values ?? true
+                  : groupKey === 'footprint'
+                    ? filters?.footprintText ?? true
+                    : groupKey === 'hidden'
+                      ? filters?.hiddenText ?? true
+                      : true;
+            if (!allow) continue;
+            const { ax, ay } = textAnchor(tx.justify || '');
+            const t = makeText(tx.text, tx.fontSize || 0.8, layerColorHex(tx.layer), {
+              font: FONT_SANS,
+              weight: groupKey === 'reference' ? '600' : '400',
+              ax,
+              ay,
+              rotation: normalizeTextRotation(tx.angle || 0),
+            });
+            t.position.set(tx.x, tx.y);
+            overlayTexts.addChild(t);
+          }
+        }
+        for (const pad of selPads) {
+          const visiblePadLayers = pad.layers
+            .filter((l) => visibleLayers.has(l))
+            .sort(
+              (a, b) =>
+                this.effectiveLayerOrder(b, state.pcbAppearance) -
+                this.effectiveLayerOrder(a, state.pcbAppearance),
+            );
+          if (!visiblePadLayers.length) continue;
+          const padColor = hexToNum(layerColorHex(visiblePadLayers[0]));
+          const holeColor = hexToNum(theme.canvasBg);
+          if (pad.shape === 'circle') {
+            const r = Math.max(pad.w, pad.h) / 2;
+            overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color: padColor, alpha: 1 });
+            if (pad.drill) {
+              const dr = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
+              overlay.poly(circleFlat(pad.x, pad.y, dr, 40), true).fill({ color: holeColor, alpha: 1 });
+            }
+            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 48), true).stroke({ width: 0.08, color, alpha: 1 });
+          } else {
+            const local =
+              pad.shape === 'oval'
+                ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
+                : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
+            const pts = transformPoints(local, pad.x, pad.y, pad.angle);
+            overlay.poly(pts, true).fill({ color: padColor, alpha: 1 });
+            if (pad.drill) {
+              const r = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
+              if (pad.drill.oval) {
+                const localDrill = padLocalPoints(
+                  pad.drill.w,
+                  pad.drill.h,
+                  Math.min(pad.drill.w, pad.drill.h) / 2,
+                );
+                const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
+                overlay.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
+              } else {
+                overlay.poly(circleFlat(pad.x, pad.y, r, 40), true).fill({ color: holeColor, alpha: 1 });
+              }
+            }
+            overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
+          }
+        }
+      } else if (hasHighlight) {
+        // A net highlight is already drawn on top of the dimmed scene; add
+        // only a tint/outline on the selected footprint's pads so we don't
+        // cover highlighted net geometry.
+        for (const pad of selPads) {
+          if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+          if (pad.shape === 'circle') {
+            const r = Math.max(pad.w, pad.h) / 2;
+            overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 0.18 });
+            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 48), true).stroke({ width: 0.08, color, alpha: 1 });
+          } else {
+            const local =
+              pad.shape === 'oval'
+                ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
+                : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
+            const pts = transformPoints(local, pad.x, pad.y, pad.angle);
+            overlay.poly(pts, true).fill({ color, alpha: 0.18 });
+            overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
+          }
+        }
+      }
       let minx = Infinity;
       let miny = Infinity;
       let maxx = -Infinity;
@@ -2324,23 +2473,6 @@ export class SceneViewport {
         overlay
           .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7)
           .stroke({ width: 0.12, color, alpha: 1 });
-      }
-      // Highlight every visible pad of the selected footprint.
-      for (const pad of selPads) {
-        if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
-        if (pad.shape === 'circle') {
-          const r = Math.max(pad.w, pad.h) / 2;
-          overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 0.18 });
-          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 48), true).stroke({ width: 0.08, color, alpha: 1 });
-        } else {
-          const local =
-            pad.shape === 'oval'
-              ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
-              : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
-          const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-          overlay.poly(pts, true).fill({ color, alpha: 0.18 });
-          overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
-        }
       }
     }
   }

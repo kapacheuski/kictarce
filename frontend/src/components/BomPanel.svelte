@@ -13,7 +13,7 @@
     return list.filter((r) => {
       if (app.bomDnpOnly && !r.dnp) return false;
       if (!q) return true;
-      return [r.reference, r.value, r.footprint, r.mpn, r.manufacturer, r.description]
+      return [r.reference, r.layer, r.value, r.footprint, r.mpn, r.manufacturer, r.description]
         .join(' ')
         .toLowerCase()
         .includes(q);
@@ -22,7 +22,7 @@
 
   function exportCsv() {
     const list = rows;
-    const header = ['Reference', 'Value', 'Footprint', 'Manufacturer', 'MPN', 'DNP', 'InBOM'];
+    const header = ['Reference', 'Layer', 'Value', 'Footprint', 'Manufacturer', 'MPN', 'DNP', 'InBOM'];
     const escape = (v: unknown) => {
       const s = String(v ?? '');
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -30,7 +30,7 @@
     const lines = [header.join(',')];
     for (const r of list) {
       lines.push(
-        [r.reference, r.value, r.footprint, r.manufacturer, r.mpn, r.dnp ? 'DNP' : '', r.inBom ? 'yes' : 'no']
+        [r.reference, r.layer || '', r.value, r.footprint, r.manufacturer, r.mpn, r.dnp ? 'DNP' : '', r.inBom ? 'yes' : 'no']
           .map(escape)
           .join(','),
       );
@@ -68,6 +68,7 @@
       <thead>
         <tr>
           <th>Ref</th>
+          <th>Layer</th>
           <th>Value</th>
           <th>Footprint</th>
           <th>MPN / Mfr</th>
@@ -86,6 +87,13 @@
             <td>
               <span class="bom-ref">{row.reference}</span>
               {#if row.dnp}<span class="bom-dnp">DNP</span>{/if}
+            </td>
+            <td>
+              {#if row.layer}
+                <span class="badge" style="font-size: 9px; white-space: nowrap;">{row.layer}</span>
+              {:else}
+                <span class="bom-mono">—</span>
+              {/if}
             </td>
             <td><span class="bom-value">{row.value}</span></td>
             <td><span class="bom-mono">{row.footprint || '—'}</span></td>

@@ -965,6 +965,7 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                     g_item, t_item, bbox_pts = _parse_fp_graphic(child, fid, fp_obj, g_idx)
                     g_idx += 1
                     if g_item:
+                        g_item["footprint"] = fid
                         if g_item["layer"] == "Edge.Cuts":
                             edge_segments.append([(float(x), float(y)) for x, y in g_item["points"]])
                         graphics.append(g_item)

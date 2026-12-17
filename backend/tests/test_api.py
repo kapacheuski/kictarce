@@ -59,6 +59,7 @@ def test_api_endpoints_on_fixture():
         bom = client.get(f"/api/projects/{pid}/bom").json()
         assert bom["count"] == 2
         assert {r["reference"] for r in bom["rows"]} == {"R1", "R2"}
+        assert {r["layer"] for r in bom["rows"]} == {"F.Cu"}
 
         stackup = client.get(f"/api/projects/{pid}/stackup").json()
         assert stackup["copperLayers"] == 2
