@@ -288,7 +288,17 @@ export interface PcbZone {
   net: number | null;
   netName: string | null;
   points: number[][];
+  holes?: number[][][];
   outlineOnly?: boolean;
+}
+
+export interface PcbZoneOutline {
+  id: string;
+  layer: string;
+  net: number | null;
+  netName: string | null;
+  points: number[][];
+  teardrop?: boolean;
 }
 
 export interface PcbPad {
@@ -385,6 +395,7 @@ export interface PcbScene {
   arcs: PcbArc[];
   vias: PcbVia[];
   zones: PcbZone[];
+  zoneOutlines?: PcbZoneOutline[];
   pads: PcbPad[];
   footprints: PcbFootprint[];
   graphics: PcbGraphic[];

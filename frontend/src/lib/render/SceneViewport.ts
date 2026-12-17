@@ -1974,15 +1974,31 @@ export class SceneViewport {
     const colorNum = color;
 
     // Zones (filled or outline).
-    if (appearance.zoneMode !== 'hidden') {
-      for (const z of scene.zones) {
+    if (appearance.zoneMode === 'outline') {
+      // Use authored zone outlines, not the fractured filled polygons
+      // (whose bridge slits would draw as long horizontal lines).
+      const outlines = scene.zoneOutlines?.length
+        ? scene.zoneOutlines
+        : scene.zones.filter((z) => !z.outlineOnly || z.outlineOnly);
+      for (const z of outlines) {
         if (z.layer !== tech) continue;
         if (z.points.length < 3) continue;
         const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        if (appearance.zoneMode === 'outline') {
-          zonesG.poly(flat, true).stroke({ width: 0.14, color: colorNum, alpha: 1 });
-        } else {
-          zonesG.poly(flat, true).fill({ color: colorNum, alpha: 1 });
+        zonesG.poly(flat, true).stroke({ width: 0.12, color: colorNum, alpha: 1 });
+      }
+    } else if (appearance.zoneMode === 'filled') {
+      for (const z of scene.zones) {
+        if (z.layer !== tech || z.outlineOnly) continue;
+        if (z.points.length < 3) continue;
+        const flat = z.points.flatMap((p) => [p[0], p[1]]);
+        zonesG.poly(flat, true).fill({ color: colorNum, alpha: 1 });
+        // Cut true holes (extracted from KiCad's fractured fill polygon)
+        // instead of drawing fracture slits as seams.
+        if (z.holes?.length) {
+          for (const hole of z.holes) {
+            if (hole.length < 3) continue;
+            zonesG.poly(hole.flatMap((p) => [p[0], p[1]]), true).cut();
+          }
         }
       }
     }

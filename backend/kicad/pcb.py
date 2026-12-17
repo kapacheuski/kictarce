@@ -400,6 +400,146 @@ def _simplify_closed_polygon(points: list[tuple[float, float]], eps: float) -> l
     return simplified if len(simplified) >= 3 else points
 
 
+def _polygon_area(poly: list[tuple[float, float]]) -> float:
+    return 0.5 * sum(
+        poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
+        for i in range(len(poly))
+    )
+
+
+def _point_in_polygon(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if (y1 > py) != (y2 > py) and px < (x2 - x1) * (py - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+def _extract_fill_shapes(
+    pts: list[tuple[float, float]], eps: float = 0.002
+) -> list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]]:
+    """Turn a KiCad fractured fill polygon into (outer, holes) shapes.
+
+    KiCad fractures holes by connecting them to the outer boundary with
+    zero-width bridge cuts (merged points traversed in both directions).
+    Filling or stroking that raw contour produces long hairline seams or
+    horizontal lines. Cancel the bridge edges, trace the clean loops, and
+    assign negative-orientation loops (holes) to their enclosing outer loops.
+    """
+    import collections
+
+    clean: list[tuple[float, float]] = []
+    for p in pts:
+        if not clean or math.hypot(p[0] - clean[-1][0], p[1] - clean[-1][1]) > eps:
+            clean.append(p)
+    if len(clean) > 2 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) <= eps:
+        clean.pop()
+    if len(clean) < 3:
+        return []
+
+    def key(p: tuple[float, float]) -> tuple[float, float]:
+        return (round(p[0], 3), round(p[1], 3))
+
+    edges: collections.Counter = collections.Counter()
+    coords: dict[tuple[float, float], tuple[float, float]] = {}
+    for i, p in enumerate(clean):
+        q = clean[(i + 1) % len(clean)]
+        a = key(p)
+        b = key(q)
+        if a == b:
+            continue
+        edges[(a, b)] += 1
+        coords.setdefault(a, p)
+        coords.setdefault(b, q)
+    cancelled = 0
+    for (a, b), c in list(edges.items()):
+        if c > 0 and (b, a) in edges:
+            m = min(c, edges[(b, a)])
+            if m:
+                edges[(a, b)] -= m
+                edges[(b, a)] -= m
+                cancelled += m
+    if not cancelled:
+        # Simple polygon without holes.
+        ar = _polygon_area(pts)
+        return [(pts if ar > 0 else list(reversed(pts)), [])]
+
+    active = [(a, b) for (a, b), c in edges.items() for _ in range(c) if c > 0]
+    adj: dict[tuple[float, float], list[tuple[tuple[float, float], int]]] = collections.defaultdict(list)
+    for idx, (a, b) in enumerate(active):
+        adj[a].append((b, idx))
+        adj[b].append((a, idx))
+    used = [False] * len(active)
+    loops: list[list[tuple[float, float]]] = []
+    for start in range(len(active)):
+        if used[start]:
+            continue
+        a, b = active[start]
+        used[start] = True
+        path = [a, b]
+        prev, cur = a, b
+        for _ in range(len(active) + 5):
+            if cur == path[0]:
+                break
+            candidates = [(nbr, eid) for nbr, eid in adj[cur] if not used[eid]]
+            if not candidates:
+                break
+            if len(candidates) == 1:
+                nxt, eid = candidates[0]
+            else:
+                ax = coords[cur][0] - coords[prev][0]
+                ay = coords[cur][1] - coords[prev][1]
+                in_ang = math.atan2(ay, ax)
+                best = candidates[0]
+                best_turn = None
+                for nbr, eid2 in candidates:
+                    bx = coords[nbr][0] - coords[cur][0]
+                    by = coords[nbr][1] - coords[cur][1]
+                    ang = math.atan2(by, bx)
+                    turn = (ang - in_ang + 2 * math.pi) % (2 * math.pi)
+                    if best_turn is None or turn < best_turn:
+                        best_turn = turn
+                        best = (nbr, eid2)
+                nxt, eid = best
+            used[eid] = True
+            path.append(nxt)
+            prev, cur = cur, nxt
+        if cur == path[0] and len(path) >= 4:
+            loop = [coords[k] for k in path[:-1]]
+            if abs(_polygon_area(loop)) > 1e-4:
+                loops.append(loop)
+    outers = [l for l in loops if _polygon_area(l) > 0]
+    holes = [l for l in loops if _polygon_area(l) < 0]
+    if not outers:
+        if holes:
+            outers = [holes.pop(0)]
+        elif loops:
+            outers = [loops[0]]
+        else:
+            return []
+    result: list[tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]] = [(o, []) for o in outers]
+
+    def bbox(poly: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+        xs = [p[0] for p in poly]
+        ys = [p[1] for p in poly]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    for hole in holes:
+        hp = hole[0]
+        cands: list[int] = []
+        for idx, outer in enumerate(outers):
+            x0, y0, x1, y1 = bbox(outer)
+            if x0 <= hp[0] <= x1 and y0 <= hp[1] <= y1 and _point_in_polygon(hp[0], hp[1], outer):
+                cands.append(idx)
+        if cands:
+            idx = min(cands, key=lambda i: abs(_polygon_area(outers[i])))
+            result[idx][1].append(hole)
+    return result
+
+
 def _extract_outline(segments: list[list[tuple[float, float]]], tol: float = 1e-3) -> list[list[list[float]]]:
     """Chain Edge.Cuts polylines into closed loops."""
     loops: list[list[list[float]]] = []
@@ -558,6 +698,7 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
     arcs: list[dict[str, Any]] = []
     vias: list[dict[str, Any]] = []
     zones: list[dict[str, Any]] = []
+    zone_outlines: list[dict[str, Any]] = []
     pads: list[dict[str, Any]] = []
     footprints: list[dict[str, Any]] = []
     graphics: list[dict[str, Any]] = []
@@ -662,6 +803,33 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
             net = sx.atom(sx.child(node, "net"), 1)
             layer_default = sx.atom(sx.child(node, "layer"), 1, "F.Cu") or "F.Cu"
             uid = sx.atom(sx.child(node, "uuid"), 1, "") or f"zone:{len(zones)}"
+            layers_node = sx.child(node, "layers")
+            if layers_node:
+                outline_layers = [str(x) for x in layers_node[1:] if isinstance(x, str) and str(x).endswith(".Cu")]
+            else:
+                outline_layers = [layer_default]
+            attr_node = sx.child(node, "attr")
+            is_teardrop = bool(attr_node and sx.child(attr_node, "teardrop"))
+            # Store the original authored zone outline(s) for the clean outline
+            # display mode. Filled polygons are KiCad-fractured shapes that
+            # include bridge slits/holes and would otherwise draw as hundreds
+            # of horizontal lines when outlined.
+            for poly in sx.child_all(node, "polygon"):
+                poly_pts = _pts(poly)
+                if len(poly_pts) < 3:
+                    continue
+                poly_pts = _simplify_closed_polygon(poly_pts, 0.02 if len(poly_pts) > 80 else 0.0)
+                for out_layer in outline_layers:
+                    zone_outlines.append(
+                        {
+                            "id": uid,
+                            "layer": out_layer,
+                            "net": nid(net),
+                            "netName": net,
+                            "points": [[round(x, 4), round(y, 4)] for x, y in poly_pts],
+                            "teardrop": is_teardrop,
+                        }
+                    )
             filled = sx.child_all(node, "filled_polygon")
             if filled:
                 for idx, fp in enumerate(filled):
@@ -669,16 +837,28 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                     pts = _pts(sx.child(fp, "pts") or fp)
                     if len(pts) < 3:
                         continue
-                    pts = _simplify_closed_polygon(pts, 0.025 if len(pts) > 40 else 0.0)
-                    zones.append(
-                        {
-                            "id": f"{uid}:{idx}",
+                    # Extract clean outer/hole contours from the raw fractured
+                    # polygon BEFORE simplification, so bridge slits cancel
+                    # reliably; then simplify each clean loop independently.
+                    shapes = _extract_fill_shapes(pts)
+                    for shape_idx, (raw_outer, raw_holes) in enumerate(shapes):
+                        outer = _simplify_closed_polygon(raw_outer, 0.025 if len(raw_outer) > 40 else 0.0)
+                        holes = [
+                            _simplify_closed_polygon(h, 0.02 if len(h) > 40 else 0.0)
+                            for h in raw_holes
+                        ]
+                        zone_item: dict[str, Any] = {
+                            "id": f"{uid}:{idx}" + (f".{shape_idx}" if len(shapes) > 1 else ""),
                             "layer": layer,
                             "net": nid(net),
                             "netName": net,
-                            "points": [[round(x, 4), round(y, 4)] for x, y in pts],
+                            "points": [[round(x, 4), round(y, 4)] for x, y in outer],
                         }
-                    )
+                        if holes:
+                            zone_item["holes"] = [
+                                [[round(x, 4), round(y, 4)] for x, y in hole] for hole in holes
+                            ]
+                        zones.append(zone_item)
                     add_pts(pts)
             else:
                 poly = sx.child(node, "polygon")
@@ -1046,6 +1226,7 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
         "arcs": arcs,
         "vias": vias,
         "zones": zones,
+        "zoneOutlines": zone_outlines,
         "pads": pads,
         "footprints": footprints,
         "graphics": graphics,
