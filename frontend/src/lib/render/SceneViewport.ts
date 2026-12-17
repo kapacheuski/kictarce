@@ -1966,7 +1966,7 @@ export class SceneViewport {
         const baseW = wire.width > 0 ? wire.width : 0.2;
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
-        overlay.stroke({ width: baseW + 0.06, color: bright, alpha: 1, cap: 'round', join: 'round' });
+        overlay.stroke({ width: baseW + 0.2, color: bright, alpha: 1, cap: 'round', join: 'round' });
         overlay.moveTo(wire.points[0][0], wire.points[0][1]);
         for (let i = 1; i < wire.points.length; i++) overlay.lineTo(wire.points[i][0], wire.points[i][1]);
         overlay.stroke({ width: Math.max(0.12, baseW), color, alpha: 1, cap: 'round', join: 'round' });
