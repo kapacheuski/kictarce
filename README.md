@@ -18,6 +18,48 @@ inspector and live SSE updates are implemented.
 > and review. It is maintained by its human maintainer; review and test changes
 > before deploying in production.
 
+## Screenshots
+
+### Schematic view — light and dark themes
+
+| Light theme | Dark theme |
+| --- | --- |
+| ![Schematic view in light theme](docs/screenshots/light-schematic.png) | ![Schematic view in dark theme](docs/screenshots/dark-schematic.png) |
+
+Schematic viewer with collapsible sheet hierarchy, KiCad-style hierarchy sheet
+pins and port shapes (input/output/bidirectional/tri-state), overbar markup
+(`~{CS}`), readable pin names and numbers, net highlighting with focus dimming,
+and the Sheets, PCB layers, Nets/BOM/Stackup and Inspector panels.
+
+### PCB view — light and dark themes
+
+| Light theme | Dark theme |
+| --- | --- |
+| ![PCB view in light theme](docs/screenshots/light-pcb.png) | ![PCB view in dark theme](docs/screenshots/dark-pcb.png) |
+
+PCB viewer with stackup-ordered layer rendering, layer groups with visibility,
+colors and opacity, Top / Bottom / Flip views, copper/silkscreen rendering,
+track and pad net names, zone modes, and the layer preset controls.
+
+### Synchronized split view — light and dark themes
+
+| Light theme | Dark theme |
+| --- | --- |
+| ![Synchronized split view in light theme](docs/screenshots/light-split.png) | ![Synchronized split view in dark theme](docs/screenshots/dark-split.png) |
+
+Schematic and PCB panes synchronized side by side or stacked. Selecting a net
+or component on either side highlights and reveals it on the other; each pane
+keeps its own camera with cursor-centered zoom and pan.
+
+### KiCad Library Explorer
+
+![KiCad Library Explorer showing an overbar symbol preview](docs/screenshots/library-symbol.png)
+
+Standalone `/library` window opened in a new tab/window for exploring the
+project's KiCad symbol and footprint libraries. Includes symbol/footprint tabs,
+filters, interactive zoom/pan previews, overbar rendering, pin/pad tables and
+property details.
+
 ## Run
 
 ```bash
