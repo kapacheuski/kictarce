@@ -9,7 +9,7 @@ URL ?= http://127.0.0.1:$(PORT)
 .PHONY: help bootstrap venv install-backend install-frontend dev-backend dev-frontend build-frontend serve test test-backend test-frontend check clean
 
 help:
-	@echo "KiCad Viewer targets:"
+	@echo "KiTrace targets:"
 	@echo "  make bootstrap       Create .venv and install backend + frontend dependencies"
 	@echo "  make dev-backend     Run FastAPI with reload on $(HOST):$(PORT) (VIEWER_ROOTS=$(VIEWER_ROOTS))"
 	@echo "  make dev-frontend    Run Vite dev server on :5173 (proxies /api to :$(PORT))"

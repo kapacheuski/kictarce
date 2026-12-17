@@ -2,7 +2,7 @@
 
 This is the concrete build order for the viewer. Each step ends with
 something runnable and testable. The pilot target is
-`uls-aihw/ulspcba-pc-g3-rx` (KiCad 10 schematic + board).
+`hardware/demo-board` (KiCad 10 schematic + board).
 
 See [`PLAN.md`](PLAN.md), [`MODERN-FEATURES.md`](MODERN-FEATURES.md),
 [`ARCHITECTURE.md`](ARCHITECTURE.md), [`REALTIME.md`](REALTIME.md) and

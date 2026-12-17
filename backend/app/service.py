@@ -24,7 +24,7 @@ SKIP_DIRS = {
     "media",
     "website",
     "docs",
-    "docs_uavlas",
+    "docs-site",
     ".venv",
     "venv",
     "__pycache__",

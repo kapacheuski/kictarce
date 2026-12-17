@@ -50,7 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 except (asyncio.CancelledError, Exception):
                     pass
 
-    app = FastAPI(title="KiCad Viewer", version=VERSION, lifespan=lifespan)
+    app = FastAPI(title="KiTrace", version=VERSION, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=800)
     app.add_middleware(
         CORSMiddleware,
@@ -249,7 +249,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def dev_root():
             return JSONResponse(
                 {
-                    "name": "KiCad Viewer API",
+                    "name": "KiTrace API",
                     "version": VERSION,
                     "message": "Frontend build not found. Run `npm run build` in frontend/ or use the Vite dev server.",
                     "docs": "/docs",

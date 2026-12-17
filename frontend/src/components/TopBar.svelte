@@ -26,7 +26,7 @@
   <div class="brand">
     <div class="brand-mark">KV</div>
     <div>
-      <div class="brand-name">KiCad Viewer</div>
+      <div class="brand-name">KiTrace</div>
       <div class="brand-sub">Schematic · PCB · Live</div>
     </div>
   </div>

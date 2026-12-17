@@ -1,9 +1,11 @@
 """Validate schematic connectivity against KiCad's own netlist export.
 
-This test is skipped automatically when the pilot project or kicad-cli is not
-present (e.g. on a clean CI checkout).
+This test is opt-in: set KICAD_VIEWER_PILOT_PROJECT to a local KiCad project
+directory. It is skipped automatically when that variable is unset, the
+directory is missing, or kicad-cli is not installed.
 """
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -12,19 +14,24 @@ from pathlib import Path
 
 import pytest
 
-from kicad.project import load_project
+from kicad.project import discover_files, load_project
 
-PILOT = Path("/home/coder/workspace_dev/uls-aihw/ulspcba-pc-g3-rx")
+_pilot_env = os.environ.get("KICAD_VIEWER_PILOT_PROJECT", "").strip()
+PILOT = Path(_pilot_env).expanduser().resolve() if _pilot_env else None
 KICAD_CLI = shutil.which("kicad-cli")
 
 
 pytestmark = pytest.mark.skipif(
-    not PILOT.exists() or not KICAD_CLI,
-    reason="pilot KiCad project or kicad-cli is not available",
+    PILOT is None or not PILOT.exists() or not KICAD_CLI,
+    reason="KICAD_VIEWER_PILOT_PROJECT and kicad-cli are required for this test",
 )
 
 
 def test_pilot_connectivity_matches_kicad_cli():
+    assert PILOT is not None
+    root_sch = discover_files(PILOT)[1]
+    assert root_sch is not None, f"No .kicad_sch file found in {PILOT}"
+
     with tempfile.TemporaryDirectory() as td:
         netlist = Path(td) / "pilot.xml"
         result = subprocess.run(
@@ -37,7 +44,7 @@ def test_pilot_connectivity_matches_kicad_cli():
                 "kicadxml",
                 "-o",
                 str(netlist),
-                str(PILOT / "ulspcba-pc-g3-rx.kicad_sch"),
+                str(root_sch),
             ],
             capture_output=True,
             text=True,
@@ -85,5 +92,6 @@ def test_pilot_connectivity_matches_kicad_cli():
     # Power/global/local common net names should match KiCad's names.
     our_names = {n["id"]: n["name"] for n in project.connectivity["nets"]}
     gnd_ids = {our_pin_net[p] for p, name in netlist_names.items() if name == "GND"}
-    assert len(gnd_ids) == 1
-    assert our_names[next(iter(gnd_ids))] == "GND"
+    if gnd_ids:
+        assert len(gnd_ids) == 1
+        assert our_names[next(iter(gnd_ids))] == "GND"

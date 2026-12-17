@@ -29,7 +29,7 @@ design defaults in the scene (layer groups/names/colors/types, netclass
 styles, object filters defaults) so a fresh client renders correctly without
 a local preset.
 
-Project `id` is a path-safe identifier such as `uls-aihw/ulspcba-pc-g3-rx`
+Project `id` is a path-safe identifier such as `hardware/demo-board`
 or a configured alias. Server maps it to a directory under allowed roots;
 never accepts arbitrary filesystem paths.
 
@@ -37,14 +37,14 @@ never accepts arbitrary filesystem paths.
 
 ```json
 {
-  "id": "uls-aihw/ulspcba-pc-g3-rx",
-  "title": "ProCopter G3 receiver — revision B",
+  "id": "hardware/demo-board",
+  "title": "Demo hardware board — revision B",
   "revision": 42,
   "git": {"branch": "main", "commit": "6bb9a17", "dirty": false},
   "files": [
-    {"path": "ulspcba-pc-g3-rx.kicad_sch", "kind": "schematic", "hash": "sha256:…", "status": "ready"},
+    {"path": "demo-board.kicad_sch", "kind": "schematic", "hash": "sha256:…", "status": "ready"},
     {"path": "ir_amp.kicad_sch", "kind": "schematic", "hash": "sha256:…", "status": "ready"},
-    {"path": "ulspcba-pc-g3-rx.kicad_pcb", "kind": "board", "hash": "sha256:…", "status": "ready"}
+    {"path": "demo-board.kicad_pcb", "kind": "board", "hash": "sha256:…", "status": "ready"}
   ],
   "errors": []
 }
@@ -86,12 +86,12 @@ at the requested (or current) revision:
 
 ```json
 {
-  "projectId": "uls-aihw/ulspcba-pc-g3-rx",
+  "projectId": "hardware/demo-board",
   "revision": 42,
   "status": "matched",
   "mismatch": [],
   "refs": {
-    "U5": {"symbols":[{"uuid":"…","sheet":"root"}],"footprints":[{"uuid":"…","ref":"U5","board":"ulspcba-pc-g3-rx.kicad_pcb"}]},
+    "U5": {"symbols":[{"uuid":"…","sheet":"root"}],"footprints":[{"uuid":"…","ref":"U5","board":"demo-board.kicad_pcb"}]},
     "U7": {"symbols":[{"uuid":"…","sheet":"ir_amp"}],"footprints":[{"uuid":"…","ref":"U7"}]}
   },
   "nets": {
@@ -143,7 +143,7 @@ click.
 ## Events (SSE)
 
 ```http
-GET /api/events?projects=uls-aihw/ulspcba-pc-g3-rx
+GET /api/events?projects=hardware/demo-board
 Accept: text/event-stream
 ```
 

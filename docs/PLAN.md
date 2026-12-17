@@ -2,7 +2,7 @@
 
 ## Goal
 
-A read-only browser for KiCad 10 projects on the UAVLAS server. Engineers can
+A read-only browser for KiCad 10 projects on a self-hosted server. Engineers can
 browse schematics and PCBs from any device on the internal network, inspect
 nets and components, and see edits appear without refreshing the page.
 
@@ -28,7 +28,7 @@ Concrete build order, tasks and exit criteria are in
 
 ## Functional scope
 
-### P0 — first usable viewer (pilot on `uls-aihw`)
+### P0 — first usable viewer (pilot on `hardware`)
 
 **Schematic**
 
@@ -148,7 +148,7 @@ Concrete build order, tasks and exit criteria are in
 - Trace-net-across-sheets world view: all sheets carrying the net on one
   canvas with curved label/pin links; clickable sheets and chained nets.
 - Position bookmarks and saved views; copyable deep links, e.g.
-  `/p/uls-aihw/ulspcba-pc-g3-rx?sheet=root&net=SAI_SCK&x=...`.
+  `/p/hardware/demo-board?sheet=root&net=SAI_SCK&x=...`.
 - Advanced search with query tokens (`net:`, `ref:`, `value:`, `layer:`,
   `is:dnp`) and multi-line AND filters across nets, references, values,
   footprints and BOM fields.
@@ -223,7 +223,7 @@ Concrete build order, tasks and exit criteria are in
 ## Delivery phases
 
 1. **Foundation:** repository scaffold, KiCad 10 parser/normaliser, scene
-   fixture from `uls-aihw`, Python tests comparing parsed pin nets with the
+   fixture from `hardware`, Python tests comparing parsed pin nets with the
    exported KiCad netlist.
 2. **Schematic MVP:** Svelte + WebGL/Canvas renderer, cursor zoom, net
    highlight, search, sheet tree.
@@ -245,8 +245,8 @@ Concrete build order, tasks and exit criteria are in
 
 ## Open decisions
 
-1. **Repository owner/hosting:** private `kapacheuski/kicad-viewer` initial
-   plan; move to `UAVLAS` organization if this becomes shared company
+1. **Repository owner/hosting:** private `kapacheuski/kitrace` initial
+   plan; move to an organization account if this becomes shared company
    infrastructure.
 2. **UI framework:** Svelte 5 (recommended for smaller bundle) vs React
    (larger hiring/ecosystem). Rendering core must stay framework-agnostic.

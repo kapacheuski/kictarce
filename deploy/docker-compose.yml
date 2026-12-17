@@ -1,9 +1,9 @@
 services:
-  kicad-viewer:
+  kitrace:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: kicad-viewer:local
+    image: kitrace:local
     restart: unless-stopped
     ports:
       - "8091:8000"
@@ -14,4 +14,4 @@ services:
       # Read-only: the viewer never writes to KiCad project directories.
       - ${VIEWER_PROJECTS_DIR:-../..}:/projects:ro
     labels:
-      - "com.uavlas.service=kicad-viewer"
+      - "com.kitrace.service=kitrace"

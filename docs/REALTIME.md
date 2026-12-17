@@ -54,13 +54,13 @@ Each project has a monotonic `revision` integer plus file content hashes:
 
 ```json
 {
-  "projectId": "uls-aihw/ulspcba-pc-g3-rx",
+  "projectId": "hardware/demo-board",
   "revision": 42,
   "scenes": {
-    "ulspcba-pc-g3-rx.kicad_sch": {"hash": "sha256:…", "status": "ready"},
-    "ulspcba-pc-g3-rx.kicad_pcb": {"hash": "sha256:…", "status": "ready"}
+    "demo-board.kicad_sch": {"hash": "sha256:…", "status": "ready"},
+    "demo-board.kicad_pcb": {"hash": "sha256:…", "status": "ready"}
   },
-  "changedFiles": ["ulspcba-pc-g3-rx.kicad_sch"],
+  "changedFiles": ["demo-board.kicad_sch"],
   "updatedAt": "2026-12-16T21:00:00Z"
 }
 ```
@@ -78,7 +78,7 @@ one-way and SSE works through normal proxies without WebSocket upgrade
 complexity:
 
 ```text
-GET /api/events?projects=uls-aihw/ulspcba-pc-g3-rx
+GET /api/events?projects=hardware/demo-board
 ```
 
 For the first server release, SSE is enough. Add a WebSocket only when we
@@ -95,16 +95,16 @@ event: hello
 data: {"serverVersion":"0.1","revision":42}
 
 event: project.changed
-data: {"projectId":"uls-aihw/ulspcba-pc-g3-rx","revision":43,
-       "changedFiles":["ulspcba-pc-g3-rx.kicad_sch"],
-       "scenes":[{"file":"ulspcba-pc-g3-rx.kicad_sch","hash":"sha256:…","status":"ready"}]}
+data: {"projectId":"hardware/demo-board","revision":43,
+       "changedFiles":["demo-board.kicad_sch"],
+       "scenes":[{"file":"demo-board.kicad_sch","hash":"sha256:…","status":"ready"}]}
 
 event: scene.ready
-data: {"projectId":"uls-aihw/ulspcba-pc-g3-rx","file":"ulspcba-pc-g3-rx.kicad_sch",
+data: {"projectId":"hardware/demo-board","file":"demo-board.kicad_sch",
        "revision":43,"hash":"sha256:…","sceneUrl":"/api/scenes/…/…"}
 
 event: parse.error
-data: {"projectId":"uls-aihw/ulspcba-pc-g3-rx","file":"ulspcba-pc-g3-rx.kicad_sch",
+data: {"projectId":"hardware/demo-board","file":"demo-board.kicad_sch",
        "revision":43,"message":"Unexpected token at line 182","keptRevision":42}
 
 event: heartbeat
@@ -199,7 +199,7 @@ later, use a separate WebSocket channel and ephemeral in-memory presence map.
 - Reverse proxy (Caddy/Nginx/Traefik) must disable response buffering for
   `/api/events` and keep read timeout > heartbeat interval.
 - Bind only to the Tailscale/VPN interface or protect with auth middleware.
-- Persistent cache directory (e.g. `/var/cache/kicad-viewer`) is optional;
+- Persistent cache directory (e.g. `/var/cache/kitrace`) is optional;
   cache can be rebuilt from source files.
 
 ## Acceptance tests

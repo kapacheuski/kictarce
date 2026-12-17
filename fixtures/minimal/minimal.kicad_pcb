@@ -10,7 +10,7 @@
     (title "Minimal Test Board")
     (date "2026-01-01")
     (rev "A")
-    (company "UAVLAS Test")
+    (company "KiTrace Test")
   )
   (layers
     (0 "F.Cu" signal)

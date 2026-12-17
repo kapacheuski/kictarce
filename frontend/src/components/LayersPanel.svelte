@@ -72,7 +72,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'kicad-viewer-layer-presets.json';
+    a.download = 'kitrace-layer-presets.json';
     a.click();
     URL.revokeObjectURL(url);
   }

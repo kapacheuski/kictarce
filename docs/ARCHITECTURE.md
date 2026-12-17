@@ -40,7 +40,7 @@ KiCad-style view: pan/zoom at cursor, net highlight, search, layers
 - Parsing runs in a worker process/thread pool so a large board does not
   block the event loop. Each scene parse result is content-addressed and
   cached by `(relative_path, sha256)` and by file mtime/size.
-- On startup, scan configured project roots (e.g. `uls-aihw`, future
+- On startup, scan configured project roots (e.g. `hardware`, future
   hardware repositories) and build an index. New projects appear live.
 
 ### Parser layers
@@ -65,8 +65,8 @@ Separate metadata from hot arrays:
 
 ```json
 {
-  "project": "uls-aihw/ulspcba-pc-g3-rx",
-  "file": "ulspcba-pc-g3-rx.kicad_sch",
+  "project": "hardware/demo-board",
+  "file": "demo-board.kicad_sch",
   "version": 12,
   "revision": "sha256:…",
   "extent": {"x": 0, "y": 0, "w": 420, "h": 297},
@@ -384,7 +384,7 @@ Details and event examples: [`REALTIME.md`](REALTIME.md).
 ## Testing strategy
 
 - **Parser fixtures:** small hand-checked `.kicad_sch` / `.kicad_pcb` files and
-  real `uls-aihw` project; compare connectivity against KiCad netlist XML.
+  real `hardware` project; compare connectivity against KiCad netlist XML.
 - **API contract tests:** scene schema validation, path traversal, cache
   invalidation, concurrent updates.
 - **Realtime tests:** modify temporary file; assert SSE event, revision bump,
