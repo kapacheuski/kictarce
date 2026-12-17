@@ -892,6 +892,7 @@ input::placeholder {
   gap: 8px;
   pointer-events: none;
   z-index: 4;
+  contain: layout style;
 }
 .pane-badge {
   display: inline-flex;
@@ -956,8 +957,10 @@ input::placeholder {
   font-size: 10px;
   color: var(--text-muted);
   padding: 0 4px;
-  min-width: 38px;
-  text-align: center;
+  min-width: 44px;
+  display: inline-block;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .pane-overlay-state {
   position: absolute;
@@ -2027,6 +2030,7 @@ kbd {
   font-size: 10.5px;
   z-index: 15;
   overflow: hidden;
+  contain: layout style;
 }
 .status-item {
   display: flex;
@@ -2047,6 +2051,11 @@ kbd {
 }
 .status-item .sep {
   color: var(--border-strong);
+}
+.status-item .coord {
+  display: inline-block;
+  min-width: 78px;
+  font-variant-numeric: tabular-nums;
 }
 .status-dot {
   width: 6px;

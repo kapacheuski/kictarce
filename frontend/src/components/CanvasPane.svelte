@@ -3,6 +3,7 @@
   import { app } from '../lib/state.svelte';
   import { paletteFor } from '../lib/theme';
   import { SceneViewport, type PaneKind, type ViewportState } from '../lib/render/SceneViewport';
+  import type { HoverInfo } from '../lib/types';
   import Icon from './Icon.svelte';
 
   let { kind }: { kind: PaneKind } = $props();
@@ -14,6 +15,51 @@
   let copied = $state(false);
   let destroyed = false;
   let lastRevealKey = '';
+
+  // Throttled DOM readouts: zoom % ~10 Hz, hover status ~30 Hz.
+  let zoomPctTimer: number | null = null;
+  let pendingZoomPct = 100;
+  let lastZoomPctPush = 0;
+  let hoverTimer: number | null = null;
+  let pendingHover: HoverInfo | null = null;
+  let lastHoverPush = 0;
+
+  function scheduleZoomPct(percent: number): void {
+    pendingZoomPct = percent;
+    const now = performance.now();
+    const wait = 100 - (now - lastZoomPctPush);
+    if (wait <= 0 && zoomPctTimer == null) {
+      zoomPct = percent;
+      lastZoomPctPush = now;
+      return;
+    }
+    if (zoomPctTimer == null) {
+      zoomPctTimer = window.setTimeout(() => {
+        zoomPctTimer = null;
+        zoomPct = pendingZoomPct;
+        lastZoomPctPush = performance.now();
+      }, Math.max(16, wait));
+    }
+  }
+
+  function scheduleHoverPush(info: HoverInfo): void {
+    pendingHover = info;
+    const now = performance.now();
+    const wait = 33 - (now - lastHoverPush);
+    if (wait <= 0 && hoverTimer == null) {
+      app.updateHover(info);
+      lastHoverPush = now;
+      return;
+    }
+    if (hoverTimer == null) {
+      hoverTimer = window.setTimeout(() => {
+        hoverTimer = null;
+        if (destroyed) return;
+        app.updateHover(pendingHover);
+        lastHoverPush = performance.now();
+      }, Math.max(8, wait));
+    }
+  }
 
   const scene = $derived(kind === 'schematic' ? app.schScene : app.pcbScene);
   const loading = $derived(kind === 'schematic' ? app.loadingSch : app.loadingPcb);
@@ -120,7 +166,7 @@
         else app.handlePcbHit(hit, additive);
       },
       onHover: (hit, world, screen, scale) => {
-        app.updateHover({
+        scheduleHoverPush({
           pane: kind,
           worldX: world.x,
           worldY: world.y,
@@ -131,7 +177,7 @@
         });
       },
       onCamera: (_scale, percent) => {
-        zoomPct = percent;
+        scheduleZoomPct(percent);
       },
     });
     viewport = vp;
@@ -148,6 +194,10 @@
 
   onDestroy(() => {
     destroyed = true;
+    if (zoomPctTimer != null) clearTimeout(zoomPctTimer);
+    if (hoverTimer != null) clearTimeout(hoverTimer);
+    zoomPctTimer = null;
+    hoverTimer = null;
     window.removeEventListener('kv-fit-all', handleFitAll);
     window.removeEventListener('kv-fit-highlight', handleFitHighlight);
     window.removeEventListener('kv-reveal-ref', handleRevealRef);

@@ -278,22 +278,16 @@ class MarkupText extends Container {
 
 const textStyleCache = new Map<string, TextStyle>();
 
-function makeText(
-  text: string,
-  sizeMm: number,
-  color: string,
-  opts: {
-    font?: string;
-    weight?: string;
-    ax?: number;
-    ay?: number;
-    rotation?: number;
-    stroke?: { color: string; width?: number };
-  } = {},
-): Text {
-  if (hasKicadMarkup(text)) {
-    return new MarkupText(text, sizeMm, color, opts) as unknown as Text;
-  }
+type TextOpts = {
+  font?: string;
+  weight?: string;
+  ax?: number;
+  ay?: number;
+  rotation?: number;
+  stroke?: { color: string; width?: number };
+};
+
+function getTextStyle(color: string, opts: TextOpts): TextStyle {
   const font = opts.font || FONT_SANS;
   const weight = opts.weight || '500';
   const strokeColor = opts.stroke?.color;
@@ -318,14 +312,32 @@ function makeText(
     });
     textStyleCache.set(styleKey, style);
   }
-  const t = new Text({ text, style });
+  return style;
+}
+
+function configureText(t: Text, text: string, sizeMm: number, color: string, opts: TextOpts): Text {
+  const style = getTextStyle(color, opts);
+  if (t.style !== style) t.style = style;
+  if (t.text !== text) t.text = text;
   t.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
-  if (opts.rotation) t.rotation = opts.rotation;
+  t.rotation = opts.rotation || 0;
+  t.position.set(0, 0);
+  t.visible = true;
+  t.alpha = 1;
   // Do not clamp this to 0.01: tiny track/property labels must be allowed to
   // shrink to their true world size (0.7 × track width).
   const scale = Math.max(1e-5, sizeMm * TEXT_SIZE_RATIO);
   t.scale.set(scale, scale);
   return t;
+}
+
+function makeText(text: string, sizeMm: number, color: string, opts: TextOpts = {}): Text {
+  if (hasKicadMarkup(text)) {
+    return new MarkupText(text, sizeMm, color, opts) as unknown as Text;
+  }
+  const style = getTextStyle(color, opts);
+  const t = new Text({ text, style });
+  return configureText(t, text, sizeMm, color, opts);
 }
 
 function colorAlpha(css: string | undefined | null, fallback = 0xffffff): { color: number; alpha: number } {
@@ -441,12 +453,28 @@ function buildTrackChains(segments: { start: number[]; end: number[] }[]): numbe
   return chains;
 }
 
-/** Flat polygon points for a smooth circle; avoids low-poly circle tessellation. */
-function circleFlat(cx: number, cy: number, r: number, segments = 48): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < segments; i++) {
-    const a = (i / segments) * Math.PI * 2;
-    out.push(cx + r * Math.cos(a), cy + r * Math.sin(a));
+const unitCircleCache = new Map<number, number[]>();
+
+function unitCircle(segments: number): number[] {
+  let pts = unitCircleCache.get(segments);
+  if (!pts) {
+    pts = [];
+    for (let i = 0; i < segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
+      pts.push(Math.cos(a), Math.sin(a));
+    }
+    unitCircleCache.set(segments, pts);
+  }
+  return pts;
+}
+
+/** Flat polygon points for a circle, using a cached unit circle. */
+function circleFlat(cx: number, cy: number, r: number, segments = 16): number[] {
+  const unit = unitCircle(segments);
+  const out = new Array<number>(unit.length);
+  for (let i = 0; i < unit.length; i += 2) {
+    out[i] = cx + unit[i] * r;
+    out[i + 1] = cy + unit[i + 1] * r;
   }
   return out;
 }
@@ -470,9 +498,10 @@ function padLocalPoints(w: number, h: number, radius: number): number[][] {
     [-hw + r, hh - r, 90],
     [-hw + r, -hh + r, 180],
   ];
+  const steps = 4;
   for (const [cx, cy, startDeg] of corners) {
-    for (let i = 0; i <= 8; i++) {
-      const a = ((startDeg + (i * 90) / 8) * Math.PI) / 180;
+    for (let i = 0; i <= steps; i++) {
+      const a = ((startDeg + (i * 90) / steps) * Math.PI) / 180;
       pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
     }
   }
@@ -556,10 +585,15 @@ export class SceneViewport {
       zones: Graphics;
       tracks: Graphics;
       vias: Graphics;
+      detailVias: Graphics;
       pads: Graphics;
+      detailPads: Graphics;
       graphics: Graphics;
       texts: Container;
       textGroups: Record<string, Container>;
+      textItems: { node: Container; thresholdScale: number }[];
+      detailViaMin: number;
+      detailPadMin: number;
       builtColor: string;
       builtZoneMode: string;
       builtFilters: string;
@@ -583,6 +617,7 @@ export class SceneViewport {
   private netBBoxes = new Map<number, [number, number, number, number]>();
   private refBBoxes = new Map<string, [number, number, number, number]>();
   private trackLabelByNet = new Map<number, Container[]>();
+  private labelTextPool: Text[] = [];
   private pcbAppearance: PcbAppearance | null = null;
   private viaLayers = new Map<string, string[]>();
   private copperLayersTopDown: string[] = [];
@@ -596,6 +631,54 @@ export class SceneViewport {
   private rulerPoints: { x: number; y: number }[] = [];
   private rulerHover: { x: number; y: number } | null = null;
   private rulerActive = false;
+
+  private acquireLabelText(text: string, sizeMm: number, color: string, opts: TextOpts): Text {
+    if (hasKicadMarkup(text)) return makeText(text, sizeMm, color, opts);
+    const pooled = this.labelTextPool.pop();
+    if (pooled) return configureText(pooled, text, sizeMm, color, opts);
+    return makeText(text, sizeMm, color, opts);
+  }
+
+  /** Remove label nodes from a container while recycling their plain Text objects. */
+  private releaseLabelRoot(container: Container): void {
+    const children = [...container.children];
+    container.removeChildren();
+    for (const child of children) {
+      if (child instanceof Text) {
+        if (this.labelTextPool.length < 600) {
+          child.parent?.removeChild(child);
+          this.labelTextPool.push(child);
+        } else {
+          try {
+            child.destroy();
+          } catch {}
+        }
+        continue;
+      }
+      if (
+        child instanceof Container &&
+        Object.getPrototypeOf(child) === Container.prototype &&
+        child.children.length === 1 &&
+        child.children[0] instanceof Text
+      ) {
+        const inner = child.children[0] as Text;
+        child.removeChild(inner);
+        if (this.labelTextPool.length < 600) this.labelTextPool.push(inner);
+        else {
+          try {
+            inner.destroy();
+          } catch {}
+        }
+        try {
+          child.destroy({ children: true });
+        } catch {}
+        continue;
+      }
+      try {
+        child.destroy({ children: true });
+      } catch {}
+    }
+  }
 
   private addTrackLabelAlong(
     container: Container,
@@ -655,7 +738,7 @@ export class SceneViewport {
       }
       placed.push(rect);
     }
-    const t = makeText(name, worldFontSize, fill, {
+    const t = this.acquireLabelText(name, worldFontSize, fill, {
       font: FONT_MONO,
       weight: '600',
       ax: 0.5,
@@ -746,7 +829,7 @@ export class SceneViewport {
       }
       placed.push(rect);
     }
-    const t = makeText(name, fontSizeWorld, fill, {
+    const t = this.acquireLabelText(name, fontSizeWorld, fill, {
       font: FONT_MONO,
       weight: '700',
       ax: 0.5,
@@ -823,7 +906,7 @@ export class SceneViewport {
   private refreshPcbOverlayLabels(): void {
     if (!this.pcbOverlayLabels) return;
     if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) {
-      if (this.pcbOverlayLabels.children.length) this.clearRoot(this.pcbOverlayLabels);
+      if (this.pcbOverlayLabels.children.length) this.releaseLabelRoot(this.pcbOverlayLabels);
       this.overlayLabelsSig = '';
       this.requestOverlayRender();
       return;
@@ -859,7 +942,7 @@ export class SceneViewport {
     ].join('|');
     if (sig === this.overlayLabelsSig) return;
     this.overlayLabelsSig = sig;
-    this.clearRoot(this.pcbOverlayLabels);
+    this.releaseLabelRoot(this.pcbOverlayLabels);
     if (!highlightMap.size) {
       this.requestOverlayRender();
       return;
@@ -947,7 +1030,7 @@ export class SceneViewport {
   private refreshTrackLabels(): void {
     if (!this.trackLabelsRoot) return;
     if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) {
-      if (this.trackLabelsRoot.children.length) this.clearRoot(this.trackLabelsRoot);
+      if (this.trackLabelsRoot.children.length) this.releaseLabelRoot(this.trackLabelsRoot);
       this.trackLabelsSig = '';
       this.requestOverlayRender();
       return;
@@ -970,7 +1053,7 @@ export class SceneViewport {
       return;
     }
     this.trackLabelsSig = sig;
-    this.clearRoot(this.trackLabelsRoot);
+    this.releaseLabelRoot(this.trackLabelsRoot);
     this.trackLabelByNet.clear();
     if (!appearance || appearance.filters.trackNetNames === false) {
       this.requestOverlayRender();
@@ -1247,6 +1330,12 @@ export class SceneViewport {
     this.baseApp = null;
     this.overlayApp = null;
     this.container.innerHTML = '';
+    for (const t of this.labelTextPool) {
+      try {
+        t.destroy();
+      } catch {}
+    }
+    this.labelTextPool = [];
   }
 
   // --- DOM / interaction ---------------------------------------------
@@ -1607,6 +1696,8 @@ export class SceneViewport {
       world.scale.set(sx, this.camera.scale);
       world.position.set(tx, ty);
     }
+    this.applyFeatureLod();
+    this.applyTextLod();
     this.callbacks.onCamera(this.camera.scale, this.camera.zoomPercent());
     this.requestRender();
     if (this.rulerActive) this.updateRulerOverlay();
@@ -2626,7 +2717,9 @@ export class SceneViewport {
       const zones = new Graphics();
       const tracks = new Graphics();
       const vias = new Graphics();
+      const detailVias = new Graphics();
       const pads = new Graphics();
+      const detailPads = new Graphics();
       const graphics = new Graphics();
       const texts = new Container();
       const textGroups: Record<string, Container> = {
@@ -2637,7 +2730,7 @@ export class SceneViewport {
         hidden: new Container(),
       };
       for (const g of Object.values(textGroups)) texts.addChild(g);
-      container.addChild(zones, tracks, vias, pads, graphics, texts);
+      container.addChild(zones, tracks, vias, detailVias, pads, detailPads, graphics, texts);
       container.visible = false;
       this.baseRoot.addChild(container);
       this.layerNodes.set(layer.technicalName, {
@@ -2645,10 +2738,15 @@ export class SceneViewport {
         zones,
         tracks,
         vias,
+        detailVias,
         pads,
+        detailPads,
         graphics,
         texts,
         textGroups,
+        textItems: [],
+        detailViaMin: Infinity,
+        detailPadMin: Infinity,
         builtColor: '',
         builtZoneMode: '',
         builtFilters: '',
@@ -2773,6 +2871,8 @@ export class SceneViewport {
       node.textGroups.other.visible = true;
       node.textGroups.hidden.visible = appearance.filters.hiddenText;
     }
+    this.applyFeatureLod();
+    this.applyTextLod();
     return true;
   }
 
@@ -2788,13 +2888,19 @@ export class SceneViewport {
     const zonesG: Graphics = node.zones;
     const tracksG: Graphics = node.tracks;
     const viasG: Graphics = node.vias;
+    const detailViasG: Graphics = node.detailVias;
     const padsG: Graphics = node.pads;
+    const detailPadsG: Graphics = node.detailPads;
     const graphicsG: Graphics = node.graphics;
     zonesG.clear();
     tracksG.clear();
     viasG.clear();
+    detailViasG.clear();
     padsG.clear();
+    detailPadsG.clear();
     graphicsG.clear();
+    node.detailViaMin = Infinity;
+    node.detailPadMin = Infinity;
     const colorNum = color;
 
     // Zones (filled or outline).
@@ -2873,20 +2979,27 @@ export class SceneViewport {
       if (!vlayers.includes(tech)) continue;
       const r = v.size / 2;
       const dr = Math.max(0.03, v.drill / 2);
-      viasG.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color: colorNum, alpha: 1 });
-      if (dr > 0.02) viasG.poly(circleFlat(v.x, v.y, dr, 40), true).fill({ color: holeColor, alpha: 1 });
+      const tiny = v.size < 0.45;
+      const target = tiny ? detailViasG : viasG;
+      if (tiny && v.size < node.detailViaMin) node.detailViaMin = v.size;
+      target.poly(circleFlat(v.x, v.y, r, 16), true).fill({ color: colorNum, alpha: 1 });
+      if (dr > 0.02) target.poly(circleFlat(v.x, v.y, dr, 12), true).fill({ color: holeColor, alpha: 1 });
     }
 
     // Pads on this layer.
     for (const pad of scene.pads) {
       if (!pad.layers.includes(tech)) continue;
       const shape = pad.shape;
+      const padMin = Math.min(pad.w, pad.h);
+      const tiny = padMin < 0.35;
+      const target = tiny ? detailPadsG : padsG;
+      if (tiny && padMin < node.detailPadMin) node.detailPadMin = padMin;
       if (shape === 'circle') {
         const r = Math.max(pad.w, pad.h) / 2;
-        padsG.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color: colorNum, alpha: 1 });
+        target.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color: colorNum, alpha: 1 });
         if (pad.drill) {
           const dr = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
-          padsG.poly(circleFlat(pad.x, pad.y, dr, 40), true).fill({ color: holeColor, alpha: 1 });
+          target.poly(circleFlat(pad.x, pad.y, dr, 12), true).fill({ color: holeColor, alpha: 1 });
         }
       } else {
         let local: number[][];
@@ -2899,15 +3012,15 @@ export class SceneViewport {
           local = padLocalPoints(pad.w, pad.h, 0);
         }
         const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-        padsG.poly(pts, true).fill({ color: colorNum, alpha: 1 });
+        target.poly(pts, true).fill({ color: colorNum, alpha: 1 });
         if (pad.drill) {
           const r = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
           if (pad.drill.oval) {
             const localDrill = padLocalPoints(pad.drill.w, pad.drill.h, Math.min(pad.drill.w, pad.drill.h) / 2);
             const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
-            padsG.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
+            target.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
           } else {
-            padsG.poly(circleFlat(pad.x, pad.y, r, 40), true).fill({ color: holeColor, alpha: 1 });
+            target.poly(circleFlat(pad.x, pad.y, r, 12), true).fill({ color: holeColor, alpha: 1 });
           }
         }
       }
@@ -2972,6 +3085,7 @@ export class SceneViewport {
       }
     }
     const colorHex = ls.color;
+    node.textItems = [];
     for (const tx of scene.texts) {
       if (tx.layer !== tech || !tx.text) continue;
       let groupKey = 'other';
@@ -2981,7 +3095,8 @@ export class SceneViewport {
       if (tx.hidden) groupKey = 'hidden';
       const group: Container = node.textGroups[groupKey];
       const { ax, ay } = textAnchor(tx.justify || '');
-      const text = makeText(tx.text, tx.fontSize || 0.8, colorHex, {
+      const fontSize = tx.fontSize || 0.8;
+      const text = makeText(tx.text, fontSize, colorHex, {
         font: FONT_SANS,
         weight: groupKey === 'reference' ? '600' : '400',
         ax,
@@ -2993,15 +3108,40 @@ export class SceneViewport {
       // board (mirrored view) shows bottom silk readable while front silk
       // mirrors. (Mirroring via a container avoids Pixi text negative-scale
       // artifacts.)
+      let added: Container;
       if (isMirroredJustify(tx.justify || '')) {
         const wrap = new Container();
         wrap.position.set(tx.x, tx.y);
         wrap.scale.x = -1;
         wrap.addChild(text);
         group.addChild(wrap);
+        added = wrap;
       } else {
         text.position.set(tx.x, tx.y);
         group.addChild(text);
+        added = text;
+      }
+      // Hide tiny text when its rendered pixel height would be unreadable.
+      const thresholdScale = 2.2 / Math.max(0.05, fontSize);
+      node.textItems.push({ node: added, thresholdScale });
+    }
+  }
+
+  private applyFeatureLod(): void {
+    if (this.kind !== 'pcb') return;
+    const scale = this.camera.scale;
+    for (const node of this.layerNodes.values()) {
+      node.detailVias.visible = node.detailViaMin * scale >= 1.0;
+      node.detailPads.visible = node.detailPadMin * scale >= 1.0;
+    }
+  }
+
+  private applyTextLod(): void {
+    if (this.kind !== 'pcb') return;
+    const scale = this.camera.scale;
+    for (const node of this.layerNodes.values()) {
+      for (const item of node.textItems) {
+        item.node.visible = scale >= item.thresholdScale;
       }
     }
   }
@@ -3011,6 +3151,7 @@ export class SceneViewport {
     const scene = this.scene;
     const state = this.lastState;
     const theme = state.theme;
+    if (this.pcbOverlayLabels) this.releaseLabelRoot(this.pcbOverlayLabels);
     this.clearRoot(this.overlayRoot);
     const overlay = new Graphics();
     this.overlayRoot.addChild(overlay);
@@ -3115,8 +3256,8 @@ export class SceneViewport {
         if (!vias) continue;
         for (const v of vias) {
           const r = v.size / 2;
-          overlay.poly(circleFlat(v.x, v.y, r, 48), true).fill({ color, alpha: 1 });
-          overlay.poly(circleFlat(v.x, v.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+          overlay.poly(circleFlat(v.x, v.y, r, 16), true).fill({ color, alpha: 1 });
+          overlay.poly(circleFlat(v.x, v.y, r + 0.015, 16), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
         }
       }
 
@@ -3132,8 +3273,8 @@ export class SceneViewport {
           if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
           if (pad.shape === 'circle') {
             const r = Math.max(pad.w, pad.h) / 2;
-            overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 1 });
-            overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 48), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+            overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 1 });
+            overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 16), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
           } else {
             const local =
               pad.shape === 'oval'
@@ -3235,12 +3376,12 @@ export class SceneViewport {
           const holeColor = hexToNum(theme.canvasBg);
           if (pad.shape === 'circle') {
             const r = Math.max(pad.w, pad.h) / 2;
-            overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color: padColor, alpha: 1 });
+            overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color: padColor, alpha: 1 });
             if (pad.drill) {
               const dr = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
-              overlay.poly(circleFlat(pad.x, pad.y, dr, 40), true).fill({ color: holeColor, alpha: 1 });
+              overlay.poly(circleFlat(pad.x, pad.y, dr, 12), true).fill({ color: holeColor, alpha: 1 });
             }
-            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 48), true).stroke({ width: 0.08, color, alpha: 1 });
+            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
           } else {
             const local =
               pad.shape === 'oval'
@@ -3259,7 +3400,7 @@ export class SceneViewport {
                 const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
                 overlay.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
               } else {
-                overlay.poly(circleFlat(pad.x, pad.y, r, 40), true).fill({ color: holeColor, alpha: 1 });
+                overlay.poly(circleFlat(pad.x, pad.y, r, 12), true).fill({ color: holeColor, alpha: 1 });
               }
             }
             overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
@@ -3273,8 +3414,8 @@ export class SceneViewport {
           if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
           if (pad.shape === 'circle') {
             const r = Math.max(pad.w, pad.h) / 2;
-            overlay.poly(circleFlat(pad.x, pad.y, r, 48), true).fill({ color, alpha: 0.18 });
-            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 48), true).stroke({ width: 0.08, color, alpha: 1 });
+            overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 0.18 });
+            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
           } else {
             const local =
               pad.shape === 'oval'

@@ -34,9 +34,9 @@
       <span style="text-transform: uppercase; color: var(--accent-strong); font-weight: 700; font-size: 9.5px">
         {app.hover.pane === 'schematic' ? 'SCH' : 'PCB'}
       </span>
-      <span>X {fmtCoord(app.hover.worldX)}</span>
+      <span class="coord">X {fmtCoord(app.hover.worldX)}</span>
       <span class="sep">·</span>
-      <span>Y {fmtCoord(app.hover.worldY)}</span>
+      <span class="coord">Y {fmtCoord(app.hover.worldY)}</span>
       {#if app.hover.netName}
         <span class="sep">·</span>
         <span style="color: var(--text)">net {app.hover.netName}</span>
