@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from './lib/state.svelte';
+  import { auth } from './lib/auth.svelte';
   import TopBar from './components/TopBar.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import LeftSidebar from './components/LeftSidebar.svelte';
@@ -11,6 +12,8 @@
   import ProjectBrowser from './components/ProjectBrowser.svelte';
   import ProjectImportDialog from './components/ProjectImportDialog.svelte';
   import MismatchReport from './components/MismatchReport.svelte';
+  import ChangePasswordDialog from './components/ChangePasswordDialog.svelte';
+  import UserManagementDialog from './components/UserManagementDialog.svelte';
   import Icon from './components/Icon.svelte';
 
   const shortcuts = [
@@ -56,6 +59,14 @@
     const typing = isTypingTarget(e.target);
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
+      if (auth.passwordDialogOpen) {
+        auth.passwordDialogOpen = false;
+        return;
+      }
+      if (auth.usersDialogOpen) {
+        auth.usersDialogOpen = false;
+        return;
+      }
       if (app.commandOpen) {
         app.commandOpen = false;
         return;
@@ -97,7 +108,14 @@
       app.commandOpen = true;
       return;
     }
-    if (app.projectBrowserOpen || app.showMismatchReport || app.importDialogOpen) return;
+    if (
+      app.projectBrowserOpen ||
+      app.showMismatchReport ||
+      app.importDialogOpen ||
+      auth.passwordDialogOpen ||
+      auth.usersDialogOpen
+    )
+      return;
     if (typing || app.commandOpen) return;
     switch (e.key) {
       case '?':
@@ -206,6 +224,12 @@
   {/if}
   {#if app.showMismatchReport && app.linkMap}
     <MismatchReport />
+  {/if}
+  {#if auth.passwordDialogOpen}
+    <ChangePasswordDialog />
+  {/if}
+  {#if auth.usersDialogOpen && auth.isAdmin}
+    <UserManagementDialog />
   {/if}
 
   {#if app.showShortcuts}

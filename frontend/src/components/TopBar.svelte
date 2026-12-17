@@ -1,6 +1,8 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
+  import { auth } from '../lib/auth.svelte';
   import Icon from './Icon.svelte';
+  import UserMenu from './UserMenu.svelte';
 
   function cycleTheme() {
     const order = ['dark', 'light', 'system'] as const;
@@ -87,7 +89,9 @@
         <option value={p.id}>{optionLabel(p)}</option>
       {/each}
       <option value="__browse__">Browse projects…</option>
-      <option value="__import__">Add project (Git / ZIP)…</option>
+      {#if auth.canImport}
+        <option value="__import__">Add project (Git / ZIP)…</option>
+      {/if}
     </select>
     <button
       class="icon-btn project-tool-btn"
@@ -97,14 +101,16 @@
     >
       <Icon name="folder" size={15} />
     </button>
-    <button
-      class="icon-btn project-tool-btn"
-      onclick={() => app.openImportDialog()}
-      title="Add project from Git or ZIP"
-      aria-label="Add project from Git or ZIP"
-    >
-      <Icon name="plus" size={15} />
-    </button>
+    {#if auth.canImport}
+      <button
+        class="icon-btn project-tool-btn"
+        onclick={() => app.openImportDialog()}
+        title="Add project from Git or ZIP"
+        aria-label="Add project from Git or ZIP"
+      >
+        <Icon name="plus" size={15} />
+      </button>
+    {/if}
     {#if app.projectId}
       <button
         class="icon-btn project-tool-btn star-btn"
@@ -169,5 +175,6 @@
     <button class="icon-btn" onclick={() => (app.showShortcuts = true)} title="Keyboard shortcuts (?)">
       <Icon name="keyboard" size={16} />
     </button>
+    <UserMenu />
   </div>
 </header>

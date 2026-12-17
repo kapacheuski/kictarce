@@ -9,6 +9,13 @@ import type {
   SchematicScene,
   StackupResponse,
 } from './types';
+import { AUTH_REQUIRED_EVENT } from './authApi';
+
+function notifyAuthRequired(res: Response): void {
+  if (res.status === 401 && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
+  }
+}
 
 export function projectApiPath(projectId: string, suffix = ''): string {
   const encoded = projectId
@@ -30,6 +37,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     }
   }
   if (!res.ok) {
+    notifyAuthRequired(res);
     const err = data as { error?: { message?: string } } | null;
     throw new Error(err?.error?.message || `${res.status} ${res.statusText}`);
   }
@@ -88,6 +96,7 @@ async function readJsonResponse<T>(res: Response): Promise<T> {
     }
   }
   if (!res.ok) {
+    notifyAuthRequired(res);
     const err = data as { error?: { message?: string } } | null;
     throw new Error(err?.error?.message || `${res.status} ${res.statusText}`);
   }

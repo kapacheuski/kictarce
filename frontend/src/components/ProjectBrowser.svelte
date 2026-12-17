@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { app } from '../lib/state.svelte';
+  import { auth } from '../lib/auth.svelte';
   import Icon from './Icon.svelte';
   import type { ProjectDetail } from '../lib/types';
 
@@ -185,9 +186,11 @@
             </button>
           {/if}
         </div>
-        <button class="mini-btn" onclick={() => app.openImportDialog()} title="Add a project from Git or ZIP archive">
-          <Icon name="plus" size={12} /> Add project
-        </button>
+        {#if auth.canImport}
+          <button class="mini-btn" onclick={() => app.openImportDialog()} title="Add a project from Git or ZIP archive">
+            <Icon name="plus" size={12} /> Add project
+          </button>
+        {/if}
         <button class="mini-btn" onclick={() => app.openProjectBrowser()} title="Rescan project roots">
           <Icon name="refresh" size={12} /> Refresh
         </button>

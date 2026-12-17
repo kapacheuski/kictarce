@@ -13,6 +13,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     VIEWER_ROOTS=/projects \
     KICTARCE_INTERNAL_DIR=/data/projects \
+    PYTHONPATH=/app/backend \
     VIEWER_HOST=0.0.0.0 \
     VIEWER_PORT=8000
 WORKDIR /app

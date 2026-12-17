@@ -60,9 +60,18 @@ image includes `git` for Git imports.
    ```env
    VIEWER_WATCH=1
    KICTARCE_PORT=8091
+   KICTARCE_AUTH=1
+   KICTARCE_ADMIN_USERNAME=admin
+   KICTARCE_ADMIN_PASSWORD=change-me-to-a-strong-password
    ```
 
-   `KICTARCE_PORT` sets the published host port for direct access
+   `KICTARCE_ADMIN_PASSWORD` bootstraps the first administrator in
+   `/data/auth.db` (persisted in the `kictarce-data` volume). Change the
+   password from the account menu after first login. You can alternatively set
+   `KICTARCE_ADMIN_PASSWORD_HASH` (generate with
+   `python -m app.auth_cli hash-password`). `KICTARCE_AUTH=auto` enables auth
+   automatically once admin credentials or users exist; `KICTARCE_AUTH=0`
+   disables it. `KICTARCE_PORT` sets the published host port for direct access
    (`http://SERVER_IP:8091/`); change it if that port is already in use.
    `VIEWER_PROJECTS_DIR` is optional. If you already have KiCad projects on
    the server, add `VIEWER_PROJECTS_DIR=/srv/kictarce-projects`; if you leave
@@ -101,10 +110,19 @@ In the Dokploy **Domains** tab for the Compose service:
 4. Enable HTTPS / Let's Encrypt (or your DNS/Cloudflare setup).
 5. Save and redeploy if Dokploy asks to apply the new routing.
 
-> **Security note:** application-level authentication is not implemented yet.
-> Do not expose KicTarce directly to the public internet without an access
-> layer. Restrict it to Tailscale/VPN, put Cloudflare Access / Dokploy Basic
-> Auth in front, or use a private-only DNS setup.
+> **Security note:** application login is implemented (SQLite users/sessions,
+> scrypt password hashes, HttpOnly cookies, admin/viewer roles). Keep a strong
+> admin password, use HTTPS when exposed outside a private network, and keep
+> Tailscale/VPN or Cloudflare Access in front for defense in depth. Sessions
+> live in `/data/auth.db`; `KICTARCE_COOKIE_SECURE` defaults to auto-detection
+> from HTTPS / `X-Forwarded-Proto`.
+>
+> User management CLI inside the container:
+> ```bash
+> docker compose exec kictarce python -m app.auth_cli list-users
+> docker compose exec kictarce python -m app.auth_cli set-password admin
+> docker compose exec kictarce python -m app.auth_cli add-user alice --role viewer
+> ```
 
 The host port and Traefik domain can be used at the same time; if you only
 need direct port access, remove the domain from the Domains tab.
@@ -145,6 +163,10 @@ Expected response contains `"status":"ok"`.
   `traefik.docker.network=dokploy-network`. Make sure the Dokploy domain routes
   to service `kictarce` on port `8000`, then redeploy the Compose stack so the
   network/labels are applied. Check Dokploy's Traefik logs for 404/504 errors.
+- **Container unhealthy / startup error about authentication:** if
+  `KICTARCE_AUTH=1` is set without any users, the server exits with a clear
+  message. Set `KICTARCE_ADMIN_USERNAME` and `KICTARCE_ADMIN_PASSWORD`, or
+  create a user via `docker compose exec kictarce python -m app.auth_cli add-user ... --role admin`.
 - **Container unhealthy:** inspect Dokploy deployment logs. The healthcheck
   calls `http://127.0.0.1:8000/api/health` inside the container.
 - **HTML loads but API/SSE fails:** make sure the Dokploy domain routes to

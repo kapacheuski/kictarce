@@ -10,14 +10,25 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import Settings, load_settings
+from .auth import (
+    COOKIE_NAME,
+    AuthConflictError,
+    AuthError,
+    AuthStore,
+    AuthValidationError,
+    InvalidCredentialsError,
+    LastAdminError,
+    LoginThrottle,
+)
+from .config import Settings, load_settings, resolve_auth_db
 from .events import EventHub, watch_projects
 from .projects_io import (
     MAX_UPLOAD_BYTES,
@@ -40,6 +51,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 VERSION = "0.1.0"
 
+PUBLIC_API_PATHS = {
+    "/api/health",
+    "/api/auth/login",
+    "/api/auth/me",
+    "/api/auth/logout",
+}
+PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
@@ -59,6 +78,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.manager = manager
         app.state.hub = hub
         app.state.settings = settings
+        app.state.login_throttle = LoginThrottle()
+
+        store: AuthStore | None = None
+        needs_auth_store = (
+            settings.auth_enabled
+            or bool(settings.admin_password)
+            or bool(settings.admin_password_hash)
+            or settings.auth_db is not None
+        )
+        if needs_auth_store:
+            store = AuthStore(
+                resolve_auth_db(settings),
+                session_days=settings.session_days,
+                enabled=settings.auth_enabled,
+            )
+            store.init()
+            if settings.admin_password or settings.admin_password_hash:
+                try:
+                    user, created = store.bootstrap_admin(
+                        settings.admin_username,
+                        settings.admin_password,
+                        settings.admin_password_hash,
+                    )
+                except AuthError as exc:
+                    raise RuntimeError(f"Invalid admin credentials configuration: {exc}") from exc
+                if created:
+                    logger.info("Bootstrapped administrator user '%s'", user["username"])
+                else:
+                    logger.info("Administrator user '%s' already exists; leaving it unchanged", user["username"])
+            if settings.auth_enabled:
+                if store.count_users(active_only=True) == 0:
+                    raise RuntimeError(
+                        "Authentication is enabled but no active users exist. Set KICTARCE_ADMIN_PASSWORD "
+                        "(or KICTARCE_ADMIN_PASSWORD_HASH), or create a user with "
+                        "`python -m app.auth_cli add-user <username> --role admin`."
+                    )
+                logger.info("Authentication enabled (SQLite store: %s)", store.db_path)
+        app.state.auth = store
         stop_event = asyncio.Event()
         watcher_task: asyncio.Task | None = None
         if settings.watch:
@@ -80,25 +137,309 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=["*"],
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
     def manager(request: Request) -> ProjectManager:
         return request.app.state.manager
 
+    def auth_store(request: Request) -> AuthStore | None:
+        return getattr(request.app.state, "auth", None)
+
     def error_response(status: int, code: str, message: str) -> JSONResponse:
         return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+
+    def _cookie_secure(request: Request) -> bool:
+        if settings.cookie_secure is not None:
+            return settings.cookie_secure
+        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        return request.url.scheme == "https" or proto == "https"
+
+    def _set_session_cookie(response: Response, token: str, request: Request) -> None:
+        store = auth_store(request)
+        days = store.session_days if store is not None else settings.session_days
+        response.set_cookie(
+            COOKIE_NAME,
+            token,
+            max_age=days * 86400,
+            httponly=True,
+            secure=_cookie_secure(request),
+            samesite="lax",
+            path="/",
+        )
+
+    def _clear_session_cookie(response: Response, request: Request) -> None:
+        response.delete_cookie(
+            COOKIE_NAME,
+            path="/",
+            httponly=True,
+            secure=_cookie_secure(request),
+            samesite="lax",
+        )
+
+    def _current_user(request: Request) -> dict[str, Any] | None:
+        return getattr(request.state, "user", None)
+
+    def _require_admin(request: Request, *, allow_when_disabled: bool = False) -> JSONResponse | None:
+        store = auth_store(request)
+        if store is None or not store.enabled:
+            if allow_when_disabled:
+                return None
+            return error_response(400, "auth_disabled", "Authentication is not enabled")
+        user = _current_user(request)
+        if user is None:
+            return error_response(401, "unauthorized", "Authentication required")
+        if user.get("role") != "admin":
+            return error_response(403, "forbidden", "Administrator access required")
+        return None
+
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        store = auth_store(request)
+        if store is None or not store.enabled:
+            return await call_next(request)
+
+        path = request.url.path
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin:
+                host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "")
+                host = host.split(",")[0].strip().lower()
+                try:
+                    origin_host = urlparse(origin).netloc.lower()
+                except Exception:
+                    origin_host = ""
+                if not origin_host or origin_host != host:
+                    return error_response(403, "bad_origin", "Cross-origin request rejected")
+
+        token = request.cookies.get(COOKIE_NAME)
+        user = store.get_user_by_session(token) if token else None
+        if user is not None:
+            request.state.user = user
+            request.state.session_token = token
+
+        needs_auth = (
+            path.startswith("/api/") and path not in PUBLIC_API_PATHS
+        ) or path in PROTECTED_DOC_PATHS or path.startswith("/docs/")
+        if needs_auth and user is None:
+            if path.startswith("/api/"):
+                return error_response(401, "unauthorized", "Authentication required")
+            return Response("Authentication required", status_code=401, media_type="text/plain")
+        return await call_next(request)
 
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
         mgr = manager(request)
+        store = auth_store(request)
+        if store is not None and store.enabled and _current_user(request) is None:
+            return {"status": "ok", "version": VERSION, "authEnabled": True}
         return {
             "status": "ok",
             "version": VERSION,
             "projects": len(mgr._project_index()),
             "roots": [str(r) for r in mgr.roots],
+            "authEnabled": bool(store is not None and store.enabled),
         }
+
+    # --- authentication / user management ------------------------------
+    @app.get("/api/auth/me")
+    async def auth_me(request: Request) -> dict[str, Any]:
+        store = auth_store(request)
+        if store is None or not store.enabled:
+            return {"authEnabled": False, "authenticated": False, "user": None}
+        token = request.cookies.get(COOKIE_NAME)
+        user = store.get_user_by_session(token) if token else None
+        return {"authEnabled": True, "authenticated": user is not None, "user": user}
+
+    @app.post("/api/auth/login")
+    async def auth_login(request: Request):
+        store = auth_store(request)
+        if store is None or not store.enabled:
+            return error_response(400, "auth_disabled", "Authentication is not enabled on this server")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected a JSON object with username and password")
+        username = str(payload.get("username") or "").strip()
+        password = str(payload.get("password") or "")
+        if not username or not password:
+            return error_response(401, "invalid_credentials", "Invalid username or password")
+        client_host = request.client.host if request.client else "unknown"
+        throttle: LoginThrottle = request.app.state.login_throttle
+        throttle_key = f"{client_host}:{username.lower()}"
+        retry_after = throttle.retry_after(throttle_key)
+        if retry_after:
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "too_many_attempts",
+                        "message": f"Too many failed login attempts. Try again in {retry_after} seconds.",
+                    }
+                },
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        user = await asyncio.to_thread(store.authenticate, username, password)
+        if user is None:
+            throttle.record_failure(throttle_key)
+            return error_response(401, "invalid_credentials", "Invalid username or password")
+        throttle.reset(throttle_key)
+        token = store.create_session(user["id"])
+        response = JSONResponse({"ok": True, "user": user})
+        _set_session_cookie(response, token, request)
+        return response
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(request: Request):
+        store = auth_store(request)
+        token = request.cookies.get(COOKIE_NAME)
+        if store is not None and token:
+            store.delete_session(token)
+        response = JSONResponse({"ok": True})
+        _clear_session_cookie(response, request)
+        return response
+
+    @app.post("/api/auth/password")
+    async def auth_change_password(request: Request):
+        store = auth_store(request)
+        if store is None or not store.enabled:
+            return error_response(400, "auth_disabled", "Authentication is not enabled")
+        user = _current_user(request)
+        if user is None:
+            return error_response(401, "unauthorized", "Authentication required")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected currentPassword and newPassword")
+        current_password = str(payload.get("currentPassword") or "")
+        new_password = str(payload.get("newPassword") or "")
+        try:
+            updated = store.change_password(
+                user["id"],
+                current_password,
+                new_password,
+                keep_token=getattr(request.state, "session_token", None),
+            )
+        except InvalidCredentialsError as exc:
+            return error_response(401, "invalid_password", str(exc))
+        except AuthValidationError as exc:
+            return error_response(422, "validation_error", str(exc))
+        except AuthError as exc:
+            return error_response(400, "auth_error", str(exc))
+        return {"ok": True, "user": updated}
+
+    @app.get("/api/auth/users")
+    async def auth_list_users(request: Request):
+        guard = _require_admin(request)
+        if guard is not None:
+            return guard
+        store = auth_store(request)
+        assert store is not None
+        return {"users": store.list_users()}
+
+    @app.post("/api/auth/users")
+    async def auth_create_user(request: Request):
+        guard = _require_admin(request)
+        if guard is not None:
+            return guard
+        store = auth_store(request)
+        assert store is not None
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected a JSON object with username and password")
+        try:
+            user = store.create_user(
+                str(payload.get("username") or ""),
+                str(payload.get("password") or ""),
+                role=str(payload.get("role") or "viewer"),
+                display_name=str(payload.get("displayName") or ""),
+            )
+        except AuthConflictError as exc:
+            return error_response(409, "user_exists", str(exc))
+        except AuthValidationError as exc:
+            return error_response(422, "validation_error", str(exc))
+        return {"ok": True, "user": user}
+
+    @app.patch("/api/auth/users/{user_id}")
+    async def auth_update_user(user_id: int, request: Request):
+        guard = _require_admin(request)
+        if guard is not None:
+            return guard
+        store = auth_store(request)
+        assert store is not None
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected a JSON object")
+        actor = _current_user(request)
+        assert actor is not None
+        kwargs: dict[str, Any] = {}
+        if "displayName" in payload:
+            if not isinstance(payload["displayName"], str):
+                return error_response(422, "validation_error", "displayName must be a string")
+            kwargs["display_name"] = payload["displayName"]
+        if "role" in payload:
+            if user_id == actor["id"]:
+                return error_response(422, "self_change", "You cannot change your own role")
+            if not isinstance(payload["role"], str):
+                return error_response(422, "validation_error", "role must be a string")
+            kwargs["role"] = payload["role"]
+        if "disabled" in payload:
+            if user_id == actor["id"]:
+                return error_response(422, "self_change", "You cannot disable your own account")
+            if not isinstance(payload["disabled"], bool):
+                return error_response(422, "validation_error", "disabled must be a boolean")
+            kwargs["disabled"] = payload["disabled"]
+        if "password" in payload and payload["password"] not in (None, ""):
+            if not isinstance(payload["password"], str):
+                return error_response(422, "validation_error", "password must be a string")
+            kwargs["password"] = payload["password"]
+        if not kwargs:
+            return error_response(400, "bad_request", "No supported fields to update")
+        try:
+            updated = store.update_user(
+                user_id,
+                keep_token=getattr(request.state, "session_token", None) if user_id == actor["id"] else None,
+                **kwargs,
+            )
+        except LastAdminError as exc:
+            return error_response(409, "last_admin", str(exc))
+        except AuthValidationError as exc:
+            return error_response(422, "validation_error", str(exc))
+        except AuthError as exc:
+            return error_response(400, "auth_error", str(exc))
+        return {"ok": True, "user": updated}
+
+    @app.delete("/api/auth/users/{user_id}")
+    async def auth_delete_user(user_id: int, request: Request):
+        guard = _require_admin(request)
+        if guard is not None:
+            return guard
+        store = auth_store(request)
+        assert store is not None
+        actor = _current_user(request)
+        assert actor is not None
+        if user_id == actor["id"]:
+            return error_response(422, "self_change", "You cannot delete your own account")
+        try:
+            store.delete_user(user_id)
+        except LastAdminError as exc:
+            return error_response(409, "last_admin", str(exc))
+        except AuthValidationError as exc:
+            return error_response(404, "not_found", str(exc))
+        except AuthError as exc:
+            return error_response(400, "auth_error", str(exc))
+        return {"ok": True}
 
     @app.get("/api/projects")
     async def projects(request: Request) -> dict[str, Any]:
@@ -115,7 +456,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return getattr(settings, "internal_dir", None)
 
     @app.get("/api/projects/import/info")
-    async def import_info(request: Request) -> dict[str, Any]:
+    async def import_info(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
         internal = _internal_projects_dir(request)
         return {
             "internalDir": str(internal) if internal is not None else None,
@@ -125,6 +469,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/projects/import/git")
     async def project_import_git(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
         internal = _internal_projects_dir(request)
         if internal is None:
             return error_response(400, "internal_dir_missing", "Internal projects directory is not configured")
@@ -158,6 +505,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         filename: str = Query(...),
         folder: str | None = Query(default=None),
     ):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
         internal = _internal_projects_dir(request)
         if internal is None:
             return error_response(400, "internal_dir_missing", "Internal projects directory is not configured")
@@ -466,6 +816,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if dist.exists() and (dist / "index.html").exists():
         @app.get("/library", include_in_schema=False)
         async def library_page():
+            return FileResponse(dist / "index.html")
+
+        @app.get("/login", include_in_schema=False)
+        async def login_page():
             return FileResponse(dist / "index.html")
         app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
     else:

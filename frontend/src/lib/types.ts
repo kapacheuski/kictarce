@@ -587,3 +587,21 @@ export interface SelectionInfo {
   layer?: string;
   dnp?: boolean;
 }
+
+export type AuthRole = 'admin' | 'viewer';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: AuthRole;
+  disabled?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AuthMe {
+  authEnabled: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+}

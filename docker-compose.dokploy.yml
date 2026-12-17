@@ -24,11 +24,17 @@ services:
       VIEWER_HOST: 0.0.0.0
       VIEWER_PORT: "8000"
       VIEWER_WATCH: "${VIEWER_WATCH:-1}"
+      # Authentication: auto-enables when admin credentials or existing users exist.
+      KICTARCE_AUTH: "${KICTARCE_AUTH:-auto}"
+      KICTARCE_ADMIN_USERNAME: "${KICTARCE_ADMIN_USERNAME:-admin}"
+      KICTARCE_ADMIN_PASSWORD: "${KICTARCE_ADMIN_PASSWORD:-}"
+      KICTARCE_ADMIN_PASSWORD_HASH: "${KICTARCE_ADMIN_PASSWORD_HASH:-}"
+      KICTARCE_COOKIE_SECURE: "${KICTARCE_COOKIE_SECURE:-}"
     volumes:
       # Optional read-only host projects directory. Projects can also be added
       # from the viewer UI (Git/ZIP) and stored in /data/projects instead.
       - "${VIEWER_PROJECTS_DIR:-/srv/kictarce-projects}:/projects:ro"
-      # Writable persistent application data (future auth/users, etc.).
+      # Writable persistent application data (SQLite auth database + imported projects).
       - kictarce-data:/data
     healthcheck:
       test:

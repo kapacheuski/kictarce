@@ -1,13 +1,13 @@
 import { mount } from 'svelte';
 import './app.css';
-import App from './App.svelte';
-import LibraryApp from './LibraryApp.svelte';
+import AuthGate from './AuthGate.svelte';
 
 const path = window.location.pathname.replace(/\/+$/, '') || '/';
-const Root = path === '/library' ? LibraryApp : App;
+const page = path === '/library' ? 'library' : 'viewer';
 
-const app = mount(Root, {
+const app = mount(AuthGate, {
   target: document.getElementById('app')!,
+  props: { page },
 });
 
 export default app;

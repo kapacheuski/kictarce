@@ -5,6 +5,7 @@ import type {
   SymbolPreview,
   SymbolSummary,
 } from './libraryTypes';
+import { AUTH_REQUIRED_EVENT } from './authApi';
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
@@ -18,6 +19,9 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     }
   }
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT));
+    }
     const err = data as { error?: { message?: string } } | null;
     throw new Error(err?.error?.message || `${res.status} ${res.statusText}`);
   }

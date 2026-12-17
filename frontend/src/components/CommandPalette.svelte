@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { app } from '../lib/state.svelte';
+  import { auth } from '../lib/auth.svelte';
   import Icon from './Icon.svelte';
 
   type PaletteItem = {
@@ -112,14 +113,18 @@
         icon: 'folder',
         run: () => app.openProjectBrowser(),
       },
-      {
-        id: 'cmd-add-project',
-        category: 'Commands',
-        title: 'Add project from Git or ZIP…',
-        sub: 'Import into the internal projects folder',
-        icon: 'plus',
-        run: () => app.openImportDialog(),
-      },
+      ...(auth.canImport
+        ? [
+            {
+              id: 'cmd-add-project',
+              category: 'Commands',
+              title: 'Add project from Git or ZIP…',
+              sub: 'Import into the internal projects folder',
+              icon: 'plus',
+              run: () => app.openImportDialog(),
+            },
+          ]
+        : []),
       {
         id: 'cmd-library',
         category: 'Commands',

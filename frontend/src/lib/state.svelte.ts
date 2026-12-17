@@ -7,6 +7,7 @@ import {
   fetchSchematicScene,
   fetchStackup,
 } from './api';
+import { fetchAuthMe } from './authApi';
 import { applyTheme, colorForNet, resolveTheme, type ResolvedTheme, type ThemeMode } from './theme';
 import {
   applyBuiltinPreset,
@@ -500,6 +501,14 @@ export class AppState {
       });
       es.onerror = () => {
         this.liveStatus = 'reconnecting';
+        // Detect an expired session while the SSE stream retries.
+        void fetchAuthMe()
+          .then((me) => {
+            if (me.authEnabled && !me.authenticated) {
+              window.dispatchEvent(new CustomEvent('kictarce:auth-required'));
+            }
+          })
+          .catch(() => {});
       };
       es.onopen = () => {
         this.liveStatus = 'connected';

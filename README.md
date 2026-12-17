@@ -85,6 +85,51 @@ same port). `VIEWER_ROOTS` accepts one or more colon-separated directories; the
 server scans up to 6 levels deep for directories containing `.kicad_pro` or
 `.kicad_sch`.
 
+### Authentication and users
+
+Authentication is enabled automatically when admin credentials are configured
+or when the SQLite user database already has users. To require login for a new
+deployment, configure an initial administrator:
+
+```bash
+export KICTARCE_AUTH=1
+export KICTARCE_ADMIN_USERNAME=admin
+export KICTARCE_ADMIN_PASSWORD='choose-a-strong-password'
+```
+
+The admin user is created in `<internal projects dir>/../auth.db` (in Docker:
+`/data/auth.db`, persisted in the `kictarce-data` volume). The password is
+hashed with scrypt; only the hash is stored. Leave the admin user in place and
+change the password later from the account menu or CLI; the env password is
+only used to bootstrap a missing account.
+
+- Roles: `admin` can import Git/ZIP projects and manage users; `viewer` has
+  read-only access to all projects, scenes, BOM and library APIs.
+- Sessions use HttpOnly, `SameSite=Lax` cookies; `Secure` is auto-detected from
+  HTTPS / `X-Forwarded-Proto` (override with `KICTARCE_COOKIE_SECURE=1/0`).
+- `KICTARCE_ADMIN_PASSWORD_HASH` accepts a precomputed scrypt hash instead of
+  plaintext (`python -m app.auth_cli hash-password` or `--password`).
+- Users can change their own password in the account menu; admins can add,
+  disable, reset passwords and delete users under **Manage users**.
+- Panic/password recovery from the CLI:
+
+```bash
+# local checkout
+cd backend
+../.venv/bin/python -m app.auth_cli list-users
+../.venv/bin/python -m app.auth_cli set-password admin
+../.venv/bin/python -m app.auth_cli add-user alice --role viewer
+
+# Docker / Dokploy
+docker compose exec kictarce python -m app.auth_cli list-users
+docker compose exec kictarce python -m app.auth_cli set-password admin
+```
+
+Set `KICTARCE_COOKIE_SECURE=0` only for plain HTTP LAN/Tailscale access if cookie
+login fails behind an unusual proxy; otherwise leave it unset. User management
+(`/api/auth/users`) requires an admin session, and project import endpoints are
+admin-only once authentication is enabled.
+
 ### Development
 
 ```bash
@@ -264,6 +309,10 @@ Open <http://SERVER:8091/>. The projects directory is mounted read-only at
 and ZIP uploads added from the viewer are stored in the internal folder
 `/data/projects` (persisted in the `kictarce-data` volume), separate from the
 read-only bind mount. The runtime image includes `git` for Git imports.
+Authentication data (users/sessions) lives in `/data/auth.db` in the same
+volume; set `KICTARCE_ADMIN_USERNAME` / `KICTARCE_ADMIN_PASSWORD` in
+`deploy/.env` to bootstrap the first admin. See **Authentication and users**
+above for roles and CLI management.
 
 Useful commands:
 
