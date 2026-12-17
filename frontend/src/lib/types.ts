@@ -416,7 +416,14 @@ export interface LinkNet {
 }
 
 export interface LinkRef {
-  symbols: { uuid: string; sheet: string; sheetName?: string }[];
+  symbols: {
+    uuid: string;
+    sheet: string;
+    sheetName?: string;
+    value?: string;
+    footprint?: string;
+    libId?: string;
+  }[];
   footprints: {
     uuid?: string;
     ref?: string;
@@ -443,8 +450,17 @@ export interface LinkMap {
   unmatched: {
     schematicRefs: string[];
     pcbRefs: string[];
-    schematicNets: { name: string; id: number }[];
-    pcbNets: { name: string; id: number }[];
+    schematicNets: { name: string; id: number; kind?: string | null; pinCount?: number }[];
+    pcbNets: {
+      name: string;
+      id: number;
+      class?: string | null;
+      pinCount?: number;
+      trackCount?: number;
+      viaCount?: number;
+      length?: number;
+      layers?: string[];
+    }[];
   };
 }
 

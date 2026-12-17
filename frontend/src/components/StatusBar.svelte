@@ -60,9 +60,14 @@
       </span>
     {/if}
     {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
-      <span class="status-pill" style="color: var(--amber); border-color: rgba(241,184,91,.35);" title={app.linkMap.mismatch.join('\n')}>
+      <button
+        class="status-pill"
+        style="color: var(--amber); border-color: rgba(241,184,91,.35);"
+        title={`${app.linkMap.mismatch.join('\n')}\nClick to review mismatch report`}
+        onclick={() => app.openMismatchReport()}
+      >
         mismatch
-      </span>
+      </button>
     {/if}
     <div class="segmented" role="group" aria-label="Units" style="height: 20px;">
       <button class:active={app.units === 'mm'} style="height:16px; padding:0 5px;" onclick={() => app.setUnits('mm')}>mm</button>

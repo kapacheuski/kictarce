@@ -92,6 +92,7 @@ export class AppState {
   projectId = $state('');
   starredProjects = $state<string[]>([]);
   projectBrowserOpen = $state(false);
+  showMismatchReport = $state(false);
   project = $state<ProjectDetail | null>(null);
   schScene = $state<SchematicScene | null>(null);
   pcbScene = $state<PcbScene | null>(null);
@@ -267,6 +268,14 @@ export class AppState {
 
   closeProjectBrowser(): void {
     this.projectBrowserOpen = false;
+  }
+
+  openMismatchReport(): void {
+    this.showMismatchReport = true;
+  }
+
+  closeMismatchReport(): void {
+    this.showMismatchReport = false;
   }
 
   async openProject(projectId: string, opts: { fromUrl?: boolean } = {}): Promise<void> {

@@ -193,10 +193,14 @@
 </div>
 
 {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
-  <div class="mismatch-banner" title={app.linkMap.mismatch.join('\n')}>
-    <strong>Revision mismatch</strong>
+  <button
+    class="mismatch-banner"
+    title={`${app.linkMap.mismatch.join('\n')}\nClick to review mismatch report`}
+    onclick={() => app.openMismatchReport()}
+  >
+    <strong>Revision mismatch · Review report</strong>
     {app.linkMap.mismatch[0]}{#if app.linkMap.mismatch.length > 1} · {app.linkMap.mismatch[1]}{/if}
-  </div>
+  </button>
 {/if}
 
 <div class="right-panel-body">

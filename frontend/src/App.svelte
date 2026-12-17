@@ -9,6 +9,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import ProjectBrowser from './components/ProjectBrowser.svelte';
+  import MismatchReport from './components/MismatchReport.svelte';
   import Icon from './components/Icon.svelte';
 
   const shortcuts = [
@@ -62,6 +63,10 @@
         app.showShortcuts = false;
         return;
       }
+      if (app.showMismatchReport) {
+        app.closeMismatchReport();
+        return;
+      }
       if (app.projectBrowserOpen) {
         app.closeProjectBrowser();
         return;
@@ -87,7 +92,7 @@
       app.commandOpen = true;
       return;
     }
-    if (app.projectBrowserOpen) return;
+    if (app.projectBrowserOpen || app.showMismatchReport) return;
     if (typing || app.commandOpen) return;
     switch (e.key) {
       case '?':
@@ -190,6 +195,9 @@
   <CommandPalette />
   {#if app.projectBrowserOpen}
     <ProjectBrowser />
+  {/if}
+  {#if app.showMismatchReport && app.linkMap}
+    <MismatchReport />
   {/if}
 
   {#if app.showShortcuts}

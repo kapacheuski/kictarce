@@ -83,6 +83,8 @@ def test_link_map_normalizes_names_and_matches_refs(project):
     lm = build_link_map(project, pcb)
     assert lm["status"] == "matched"
     assert lm["refs"]["R1"]["matched"] and lm["refs"]["R2"]["matched"]
+    assert lm["refs"]["R1"]["symbols"][0]["value"] == "1k"
+    assert lm["refs"]["R1"]["symbols"][0]["footprint"] == "Test:R_0402"
     assert lm["nets"]["GND"]["pcbNetId"] is not None
     assert lm["nets"]["OUT"]["matchBy"] == "name"
     # Schematic local label "/SIG" matches board net "SIG" via normalization.

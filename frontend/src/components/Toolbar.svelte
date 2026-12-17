@@ -90,10 +90,15 @@
       <span class="dim-val">{Math.round(app.dimStrength * 100)}%</span>
     </label>
     {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
-      <span class="mini-btn" style="color: var(--amber); border-color: rgba(241,184,91,.32);" title={mismatchTitle}>
+      <button
+        class="mini-btn"
+        style="color: var(--amber); border-color: rgba(241,184,91,.32);"
+        title={`${mismatchTitle}\nClick to review mismatch report`}
+        onclick={() => app.openMismatchReport()}
+      >
         <Icon name="warning" size={12} />
         {matchedCount} matched · schematic/PCB mismatch
-      </span>
+      </button>
     {/if}
   </div>
 </div>

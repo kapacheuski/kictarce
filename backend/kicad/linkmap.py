@@ -21,7 +21,17 @@ def build_link_map(project: ProjectData, pcb_scene: dict[str, Any] | None) -> di
             if not ref or ref.startswith("#"):
                 continue
             entry = sch_refs.setdefault(ref, {"symbols": [], "footprints": []})
-            entry["symbols"].append({"uuid": sym.uuid, "sheet": iid, "sheetName": inst.name})
+            props = sym.properties
+            entry["symbols"].append(
+                {
+                    "uuid": sym.uuid,
+                    "sheet": iid,
+                    "sheetName": inst.name,
+                    "value": props.get("Value", {}).get("value", ""),
+                    "footprint": props.get("Footprint", {}).get("value", ""),
+                    "libId": sym.lib_id,
+                }
+            )
 
     pcb_refs: dict[str, dict[str, Any]] = {}
     pcb_nets: list[dict[str, Any]] = []
@@ -173,13 +183,31 @@ def build_link_map(project: ProjectData, pcb_scene: dict[str, Any] | None) -> di
                 "sharedPins": m.get("sharedPins"),
             }
         else:
-            unmatched_sch_nets.append({"name": sn["name"], "id": sn["id"]})
+            unmatched_sch_nets.append(
+                {
+                    "name": sn["name"],
+                    "id": sn["id"],
+                    "kind": sn.get("kind"),
+                    "pinCount": len(sch_pin_sets.get(sn["id"], set())),
+                }
+            )
     unmatched_pcb_nets: list[dict[str, Any]] = []
     net_to_sch_id = {v["pcbNetId"]: v["schematicNetId"] for v in nets.values() if v.get("pcbNetId")}
     for pn in pcb_nets:
         if pn["id"] in used_pcb:
             continue
-        unmatched_pcb_nets.append({"name": pn["name"], "id": pn["id"]})
+        unmatched_pcb_nets.append(
+            {
+                "name": pn["name"],
+                "id": pn["id"],
+                "class": pn.get("class"),
+                "pinCount": pn.get("pinCount"),
+                "trackCount": pn.get("trackCount"),
+                "viaCount": pn.get("viaCount"),
+                "length": pn.get("length"),
+                "layers": pn.get("layers") or [],
+            }
+        )
         # Expose PCB-only nets so the PCB pane can still highlight them.
         key = pn["name"]
         if key not in nets:
