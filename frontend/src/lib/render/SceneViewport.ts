@@ -1996,16 +1996,23 @@ export class SceneViewport {
 
     // Zones (filled or outline).
     if (appearance.zoneMode === 'outline') {
-      // Use authored zone outlines, not the fractured filled polygons
-      // (whose bridge slits would draw as long horizontal lines).
-      const outlines = scene.zoneOutlines?.length
-        ? scene.zoneOutlines
-        : scene.zones.filter((z) => !z.outlineOnly || z.outlineOnly);
-      for (const z of outlines) {
+      // Draw the clean outer/hole boundaries of the actual filled copper
+      // (same geometry as the filled view), so clearances around pads and
+      // tracks are visible without KiCad's fracture-slit artifacts.
+      for (const z of scene.zones) {
         if (z.layer !== tech) continue;
         if (z.points.length < 3) continue;
-        const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        zonesG.poly(flat, true).stroke({ width: 0.12, color: colorNum, alpha: 1 });
+        // Teardrops are generated pad/track fillets; their outlines are noisy
+        // at zoom and only meaningful when the copper is actually filled.
+        if (z.teardrop) continue;
+        const stroke = { width: 0.1, color: colorNum, alpha: 1, join: 'round' as const };
+        zonesG.poly(z.points.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
+        if (z.holes?.length) {
+          for (const hole of z.holes) {
+            if (hole.length < 3) continue;
+            zonesG.poly(hole.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
+          }
+        }
       }
     } else if (appearance.zoneMode === 'filled') {
       for (const z of scene.zones) {

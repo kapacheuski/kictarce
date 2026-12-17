@@ -290,6 +290,7 @@ export interface PcbZone {
   points: number[][];
   holes?: number[][][];
   outlineOnly?: boolean;
+  teardrop?: boolean;
 }
 
 export interface PcbZoneOutline {

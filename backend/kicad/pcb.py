@@ -853,6 +853,7 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                             "net": nid(net),
                             "netName": net,
                             "points": [[round(x, 4), round(y, 4)] for x, y in outer],
+                            "teardrop": is_teardrop,
                         }
                         if holes:
                             zone_item["holes"] = [
