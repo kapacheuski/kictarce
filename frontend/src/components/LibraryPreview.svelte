@@ -138,6 +138,9 @@
     return pal.symbolField;
   }
 
+  const PIN_NAME_SIZE = 1.0;
+  const PIN_NUMBER_SIZE = 0.9;
+
   function pinLabel(pin: SymbolPin) {
     const dx = pin.ex - pin.x;
     const dy = pin.ey - pin.y;
@@ -151,13 +154,19 @@
     } else {
       v = uy > 0 ? 'hanging' : 'alphabetic';
     }
+    const midX = (pin.x + pin.ex) / 2;
+    const midY = (pin.y + pin.ey) / 2;
+    const isHorizontal = Math.abs(ux) >= Math.abs(uy);
+    const numHalfW = Math.max(1, pin.number.length) * 0.62 * (PIN_NUMBER_SIZE / 2);
     return {
-      nameX: pin.ex + ux * 0.55,
-      nameY: pin.ey + uy * 0.55,
+      nameX: pin.ex + ux * 0.58,
+      nameY: pin.ey + uy * 0.58,
       h,
       v,
-      numX: (pin.x + pin.ex) / 2 - uy * 0.35,
-      numY: (pin.y + pin.ey) / 2 + ux * 0.35,
+      // Horizontal pin numbers sit above the pin on both sides; vertical pin
+      // numbers sit beside it with a clear gap from the line.
+      numX: isHorizontal ? midX : midX - numHalfW - 0.18,
+      numY: isHorizontal ? midY - (PIN_NUMBER_SIZE / 2 + 0.2) : midY,
     };
   }
 
@@ -311,7 +320,7 @@
                 y={label.nameY}
                 fill={pal.pinText}
                 font-family="DejaVu Sans Mono, monospace"
-                font-size="0.85"
+                font-size={PIN_NAME_SIZE}
                 text-anchor={label.h}
                 dominant-baseline={label.v}
               >{pin.name}</text>
@@ -322,7 +331,7 @@
                 y={label.numY}
                 fill={pal.pinText}
                 font-family="DejaVu Sans Mono, monospace"
-                font-size="0.72"
+                font-size={PIN_NUMBER_SIZE}
                 text-anchor="middle"
                 dominant-baseline="middle"
               >{pin.number}</text>
