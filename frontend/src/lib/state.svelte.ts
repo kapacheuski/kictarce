@@ -32,8 +32,20 @@ import type {
 
 const THEME_KEY = 'kv-theme';
 const LAST_PROJECT_KEY = 'kv-last-project';
+const STARRED_KEY = 'kv-starred-projects';
 const PRESETS_KEY = 'kv-pcb-presets';
 const APPEARANCE_KEY = (projectId: string) => `kv-pcb-appearance:${projectId}`;
+
+function loadStarredProjects(): string[] {
+  try {
+    const raw = localStorage.getItem(STARRED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((v): v is string => typeof v === 'string');
+    }
+  } catch {}
+  return [];
+}
 
 function defaultAppearance(pcb: PcbScene | null): PcbAppearance {
   const defaults = pcb?.defaultAppearance;
@@ -78,6 +90,8 @@ export class AppState {
   projects = $state<ProjectDetail[]>([]);
   projectsLoading = $state(true);
   projectId = $state('');
+  starredProjects = $state<string[]>([]);
+  projectBrowserOpen = $state(false);
   project = $state<ProjectDetail | null>(null);
   schScene = $state<SchematicScene | null>(null);
   pcbScene = $state<PcbScene | null>(null);
@@ -151,6 +165,11 @@ export class AppState {
 
   async init(): Promise<void> {
     const params = new URLSearchParams(window.location.search);
+    let hasSavedStarred = false;
+    try {
+      hasSavedStarred = localStorage.getItem(STARRED_KEY) != null;
+    } catch {}
+    this.starredProjects = loadStarredProjects();
     const savedTheme = (localStorage.getItem(THEME_KEY) as ThemeMode) || 'system';
     const urlTheme = params.get('theme') as ThemeMode | null;
     this.themeMode = urlTheme && ['dark', 'light', 'system'].includes(urlTheme) ? urlTheme : savedTheme;
@@ -208,6 +227,10 @@ export class AppState {
       chosen = this.projects[0].id;
     }
     if (chosen) {
+      if (!hasSavedStarred && !this.starredProjects.includes(chosen)) {
+        this.starredProjects = [chosen];
+        this.persistStarred();
+      }
       await this.openProject(chosen, { fromUrl: true });
     }
     this.connectEvents();
@@ -217,6 +240,33 @@ export class AppState {
     try {
       this.projects = await fetchProjects();
     } catch {}
+  }
+
+  persistStarred(): void {
+    try {
+      localStorage.setItem(STARRED_KEY, JSON.stringify(this.starredProjects));
+    } catch {}
+  }
+
+  isStarred(projectId: string): boolean {
+    return !!projectId && this.starredProjects.includes(projectId);
+  }
+
+  toggleStarProject(projectId: string): void {
+    if (!projectId) return;
+    this.starredProjects = this.starredProjects.includes(projectId)
+      ? this.starredProjects.filter((id) => id !== projectId)
+      : [...this.starredProjects, projectId];
+    this.persistStarred();
+  }
+
+  openProjectBrowser(): void {
+    this.projectBrowserOpen = true;
+    void this.refreshProjects();
+  }
+
+  closeProjectBrowser(): void {
+    this.projectBrowserOpen = false;
   }
 
   async openProject(projectId: string, opts: { fromUrl?: boolean } = {}): Promise<void> {

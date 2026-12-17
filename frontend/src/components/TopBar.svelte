@@ -16,8 +16,40 @@
     return 'Live';
   });
 
+  type PickerOption = { id: string; title: string; starred: boolean; current?: boolean };
+
+  const pickerOptions = $derived.by<PickerOption[]>(() => {
+    const out: PickerOption[] = [];
+    const seen = new Set<string>();
+    if (app.projectId && !app.isStarred(app.projectId)) {
+      const cur = app.projects.find((p) => p.id === app.projectId) || app.project;
+      out.push({ id: app.projectId, title: cur?.title || app.projectId, starred: false, current: true });
+      seen.add(app.projectId);
+    }
+    for (const p of app.projects) {
+      if (!app.isStarred(p.id) || seen.has(p.id)) continue;
+      out.push({ id: p.id, title: p.title || p.id, starred: true });
+      seen.add(p.id);
+    }
+    if (app.projectId && app.isStarred(app.projectId) && !seen.has(app.projectId)) {
+      const cur = app.project || app.projects.find((p) => p.id === app.projectId);
+      out.push({ id: app.projectId, title: cur?.title || app.projectId, starred: true });
+    }
+    return out;
+  });
+
+  function optionLabel(p: PickerOption): string {
+    return `${p.starred ? '★ ' : ''}${p.title} — ${p.id}${p.current ? ' (current)' : ''}`;
+  }
+
   function onProjectChange(e: Event) {
-    const value = (e.currentTarget as HTMLSelectElement).value;
+    const select = e.currentTarget as HTMLSelectElement;
+    const value = select.value;
+    if (value === '__browse__') {
+      select.value = app.projectId;
+      app.openProjectBrowser();
+      return;
+    }
     if (value && value !== app.projectId) app.openProject(value);
   }
 </script>
@@ -32,14 +64,38 @@
   </div>
 
   <div class="project-picker">
-    <select class="project-select" value={app.projectId} onchange={onProjectChange} title="Select project">
-      {#if !app.projects.length}
-        <option value="">No projects found</option>
+    <select class="project-select" value={app.projectId} onchange={onProjectChange} title="Starred projects — choose Browse to open another">
+      {#if !app.projects.length && !app.projectId}
+        <option value="">{app.projectsLoading ? 'Loading projects…' : 'No projects found'}</option>
       {/if}
-      {#each app.projects as p (p.id)}
-        <option value={p.id}>{p.title || p.id} — {p.id}</option>
+      {#if !pickerOptions.length && app.projects.length}
+        <option value="">No starred projects</option>
+      {/if}
+      {#each pickerOptions as p (p.id)}
+        <option value={p.id}>{optionLabel(p)}</option>
       {/each}
+      <option value="__browse__">Browse projects…</option>
     </select>
+    <button
+      class="icon-btn project-tool-btn"
+      onclick={() => app.openProjectBrowser()}
+      title="Browse all projects"
+      aria-label="Browse all projects"
+    >
+      <Icon name="folder" size={15} />
+    </button>
+    {#if app.projectId}
+      <button
+        class="icon-btn project-tool-btn star-btn"
+        class:active={app.isStarred(app.projectId)}
+        onclick={() => app.toggleStarProject(app.projectId)}
+        title={app.isStarred(app.projectId) ? 'Remove current project from starred fast menu' : 'Star current project for fast menu'}
+        aria-label={app.isStarred(app.projectId) ? 'Unstar current project' : 'Star current project'}
+        aria-pressed={app.isStarred(app.projectId)}
+      >
+        <Icon name="star" size={15} filled={app.isStarred(app.projectId)} />
+      </button>
+    {/if}
     {#if app.revision}
       <span class="rev-badge" title="Schematic revision">{app.revision}</span>
     {/if}

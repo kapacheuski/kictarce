@@ -105,6 +105,14 @@
         run: () => app.setTheme('system'),
       },
       {
+        id: 'cmd-browse-projects',
+        category: 'Commands',
+        title: 'Browse projects…',
+        sub: 'Open the project tree browser',
+        icon: 'folder',
+        run: () => app.openProjectBrowser(),
+      },
+      {
         id: 'cmd-shortcuts',
         category: 'Commands',
         title: 'Keyboard shortcuts',

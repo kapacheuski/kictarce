@@ -8,6 +8,7 @@
   import RightSidebar from './components/RightSidebar.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
+  import ProjectBrowser from './components/ProjectBrowser.svelte';
   import Icon from './components/Icon.svelte';
 
   const shortcuts = [
@@ -61,6 +62,10 @@
         app.showShortcuts = false;
         return;
       }
+      if (app.projectBrowserOpen) {
+        app.closeProjectBrowser();
+        return;
+      }
       if (!typing) {
         if (app.rulerMode) {
           app.toggleRuler(false);
@@ -82,6 +87,7 @@
       app.commandOpen = true;
       return;
     }
+    if (app.projectBrowserOpen) return;
     if (typing || app.commandOpen) return;
     switch (e.key) {
       case '?':
@@ -182,6 +188,9 @@
 
   <StatusBar />
   <CommandPalette />
+  {#if app.projectBrowserOpen}
+    <ProjectBrowser />
+  {/if}
 
   {#if app.showShortcuts}
     <div
