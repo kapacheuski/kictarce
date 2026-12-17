@@ -16,7 +16,11 @@
   const netCount = $derived(app.pcbScene?.nets.length ?? app.schScene?.nets.length ?? 0);
 </script>
 
-<aside class="sidebar right" class:collapsed={!app.sidebarRight}>
+<aside
+  class="sidebar right"
+  class:collapsed={!app.sidebarRight}
+  style={`width: ${app.rightWidth}px; flex-basis: ${app.rightWidth}px;`}
+>
   <div class="tabs" role="tablist">
     {#each tabs as tab (tab.id)}
       <button

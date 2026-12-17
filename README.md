@@ -118,9 +118,12 @@ available, and is skipped otherwise. The viewer runtime itself does not need
   independent pane cameras with cursor-centred wheel zoom, pinch/drag pan on
   touch, shared selection/highlight via link map, optional “Reveal other pane”,
   single-pane modes, mismatch banner and status bar.
-- **Navigation & productivity:** command palette (`Ctrl/⌘+K`, `/`) with net,
-  component, sheet and command search; filterable nets panel with routing
-  stats/class filters; inspector with properties/connectivity/routing; BOM view
+- **Navigation & productivity:** resizable left/right sidebars (drag edges,
+  double-click to reset, widths persisted); clicking a net keeps the current
+  right panel open (no automatic Inspector switch); command palette
+  (`Ctrl/⌘+K`, `/`) with net, component, sheet and command search; filterable
+  nets panel with routing stats/class filters; inspector with
+  properties/connectivity/routing; BOM view
   with filter, DNP filter, CSV export and cross-probe selection; stackup
   cross-section; copy-view-link deep links; keyboard shortcuts map.
 - **Realtime:** SSE updates replace scenes without page reload, preserve camera,

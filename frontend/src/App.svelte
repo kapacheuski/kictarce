@@ -142,7 +142,27 @@
 
   <div class="main-area">
     <LeftSidebar />
+    <div
+      class="sidebar-resizer left"
+      class:hidden={!app.sidebarLeft}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize left sidebar"
+      title="Drag to resize left sidebar · double-click to reset"
+      onpointerdown={(e) => app.startSidebarResize('left', e)}
+      ondblclick={() => app.resetSidebarWidths()}
+    ></div>
     <Workspace />
+    <div
+      class="sidebar-resizer right"
+      class:hidden={!app.sidebarRight}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize right sidebar"
+      title="Drag to resize right sidebar · double-click to reset"
+      onpointerdown={(e) => app.startSidebarResize('right', e)}
+      ondblclick={() => app.resetSidebarWidths()}
+    ></div>
     <RightSidebar />
   </div>
 

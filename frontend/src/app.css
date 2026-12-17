@@ -567,6 +567,41 @@ input::placeholder {
 .sidebar.collapsed {
   display: none;
 }
+.sidebar-resizer {
+  flex: 0 0 5px;
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 12;
+  transition: background 120ms ease;
+  touch-action: none;
+}
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+  transition: background 120ms ease, width 120ms ease;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:active::after {
+  background: var(--accent);
+  width: 2px;
+  left: 1px;
+}
+.sidebar-resizer.left {
+  margin-right: -1px;
+}
+.sidebar-resizer.right {
+  margin-left: -1px;
+}
+.sidebar-resizer.hidden {
+  display: none;
+}
 .sidebar-scroll {
   flex: 1 1 auto;
   overflow-y: auto;

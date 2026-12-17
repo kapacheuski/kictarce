@@ -4,7 +4,11 @@
   import LayersPanel from './LayersPanel.svelte';
 </script>
 
-<aside class="sidebar left" class:collapsed={!app.sidebarLeft}>
+<aside
+  class="sidebar left"
+  class:collapsed={!app.sidebarLeft}
+  style={`width: ${app.leftWidth}px; flex-basis: ${app.leftWidth}px;`}
+>
   <div class="sidebar-scroll">
     {#if app.project}
       <SheetsPanel />

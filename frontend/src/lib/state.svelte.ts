@@ -100,6 +100,9 @@ export class AppState {
   divider = $state(0.5);
   sidebarLeft = $state(true);
   sidebarRight = $state(true);
+  leftWidth = $state(276);
+  rightWidth = $state(326);
+  private _sidebarResizeCleanup: (() => void) | null = null;
   rightTab = $state<'nets' | 'inspector' | 'bom' | 'stackup'>('nets');
   netFilter = $state('');
   netClassFilter = $state('');
@@ -151,6 +154,16 @@ export class AppState {
       if (savedDim != null) {
         const val = Number(savedDim);
         if (!Number.isNaN(val)) this.dimStrength = Math.max(0, Math.min(0.95, val));
+      }
+      const savedLeft = localStorage.getItem('kv-left-width');
+      if (savedLeft != null) {
+        const val = Number(savedLeft);
+        if (!Number.isNaN(val)) this.leftWidth = this.clampLeftWidth(val);
+      }
+      const savedRight = localStorage.getItem('kv-right-width');
+      if (savedRight != null) {
+        const val = Number(savedRight);
+        if (!Number.isNaN(val)) this.rightWidth = this.clampRightWidth(val);
       }
     } catch {}
     window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
@@ -722,6 +735,64 @@ export class AppState {
     else this.sidebarRight = !this.sidebarRight;
   }
 
+  private clampLeftWidth(value: number): number {
+    const max = typeof window !== 'undefined' ? Math.max(240, Math.min(620, window.innerWidth * 0.42)) : 620;
+    return Math.max(200, Math.min(max, value));
+  }
+
+  private clampRightWidth(value: number): number {
+    const max = typeof window !== 'undefined' ? Math.max(260, Math.min(680, window.innerWidth * 0.45)) : 680;
+    return Math.max(230, Math.min(max, value));
+  }
+
+  setLeftWidth(value: number): void {
+    this.leftWidth = this.clampLeftWidth(value);
+    try {
+      localStorage.setItem('kv-left-width', String(this.leftWidth));
+    } catch {}
+  }
+
+  setRightWidth(value: number): void {
+    this.rightWidth = this.clampRightWidth(value);
+    try {
+      localStorage.setItem('kv-right-width', String(this.rightWidth));
+    } catch {}
+  }
+
+  resetSidebarWidths(): void {
+    this.setLeftWidth(276);
+    this.setRightWidth(326);
+  }
+
+  /** Start dragging a sidebar edge. `side` is the sidebar being resized. */
+  startSidebarResize(side: 'left' | 'right', event: PointerEvent): void {
+    event.preventDefault();
+    this._sidebarResizeCleanup?.();
+    const startX = event.clientX;
+    const startWidth = side === 'left' ? this.leftWidth : this.rightWidth;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (side === 'left') this.setLeftWidth(startWidth + dx);
+      else this.setRightWidth(startWidth - dx);
+    };
+    const onUp = () => {
+      this._sidebarResizeCleanup?.();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp, { once: true });
+    window.addEventListener('pointercancel', onUp, { once: true });
+    this._sidebarResizeCleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      this._sidebarResizeCleanup = null;
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  }
+
   syncUrl(): void {
     const params = new URLSearchParams(window.location.search);
     if (this.projectId) params.set('project', this.projectId);
@@ -959,7 +1030,9 @@ export class AppState {
           : 'not linked',
       },
     };
-    this.rightTab = 'inspector';
+    // Do not switch the right panel automatically when a net is clicked; keep
+    // the current panel (usually Nets) visible. The Inspector tab updates if
+    // it is already open, and can be opened manually.
   }
 
   handleSchematicHit(hit: any, additive: boolean): void {
