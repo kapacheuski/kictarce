@@ -59,8 +59,11 @@ image includes `git` for Git imports.
 
    ```env
    VIEWER_WATCH=1
+   KICTARCE_PORT=8091
    ```
 
+   `KICTARCE_PORT` sets the published host port for direct access
+   (`http://SERVER_IP:8091/`); change it if that port is already in use.
    `VIEWER_PROJECTS_DIR` is optional. If you already have KiCad projects on
    the server, add `VIEWER_PROJECTS_DIR=/srv/kictarce-projects`; if you leave
    it unset the stack still starts (the read-only host mount defaults to
@@ -72,7 +75,20 @@ image includes `git` for Git imports.
    Dokploy will build the bundled frontend, build the runtime image, and start
    the `kictarce` service.
 
-## 3. Route a domain to the container
+## 3. Access the viewer
+
+### Direct host port (simplest)
+
+The stack publishes container port `8000` on the host port `KICTARCE_PORT`
+(default `8091`). After deploy, open:
+
+```text
+http://SERVER_IP:8091/
+```
+
+No DNS or domain setup is required.
+
+### Optional: route a Dokploy domain to the container
 
 In the Dokploy **Domains** tab for the Compose service:
 
@@ -90,16 +106,17 @@ In the Dokploy **Domains** tab for the Compose service:
 > layer. Restrict it to Tailscale/VPN, put Cloudflare Access / Dokploy Basic
 > Auth in front, or use a private-only DNS setup.
 
-If you do not want a Traefik domain, you can add a port mapping manually in
-Dokploy / Compose, for example `${KICTARCE_PORT:-8091}:8000`, but the domain
-route is recommended in Dokploy.
+The host port and Traefik domain can be used at the same time; if you only
+need direct port access, remove the domain from the Domains tab.
 
 ## 4. Verify deployment
 
 - Dokploy service status should show **running/healthy**.
-- Open the configured domain (or the mapped host port).
+- Open `http://SERVER_IP:8091/` (or your configured domain).
 
 ```bash
+curl -f http://SERVER_IP:8091/api/health
+# or, if a domain is configured:
 curl -f https://kictarce.example.com/api/health
 ```
 
