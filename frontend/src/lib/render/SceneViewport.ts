@@ -155,6 +155,33 @@ function portShapePoints(
   return pts;
 }
 
+function addDashedPath(g: Graphics, pts: number[][], dash: number, gap: number): void {
+  let drawing = true;
+  let remaining = dash;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[i + 1];
+    const segLen = Math.hypot(x1 - x0, y1 - y0);
+    if (segLen < 1e-6) continue;
+    const ux = (x1 - x0) / segLen;
+    const uy = (y1 - y0) / segLen;
+    let pos = 0;
+    while (pos < segLen - 1e-6) {
+      const step = Math.min(remaining, segLen - pos);
+      if (drawing) {
+        g.moveTo(x0 + ux * pos, y0 + uy * pos);
+        g.lineTo(x0 + ux * (pos + step), y0 + uy * (pos + step));
+      }
+      pos += step;
+      remaining -= step;
+      if (remaining <= 1e-6) {
+        drawing = !drawing;
+        remaining = drawing ? dash : gap;
+      }
+    }
+  }
+}
+
 class MarkupText extends Container {
   anchor: { x: number; y: number; set: (ax: number, ay: number) => void };
   private content = new Container();
@@ -1558,15 +1585,21 @@ export class SceneViewport {
         const flat = pts.flatMap((p) => [p[0], p[1]]);
         content.poly(flat, true).fill({ color: hexToNum(theme.symbolFill), alpha: 0.7 });
       }
-      content.moveTo(pts[0][0], pts[0][1]);
-      for (let i = 1; i < pts.length; i++) content.lineTo(pts[i][0], pts[i][1]);
-      content.stroke({
+      const strokeStyle = {
         width: Math.max(0.15, pl.width || 0.15),
         color: hexToNum(theme.symbol),
         alpha: 0.9,
-        cap: 'round',
-        join: 'round',
-      });
+        cap: pl.strokeType === 'dash' ? ('butt' as const) : ('round' as const),
+        join: 'round' as const,
+      };
+      if ((pl.strokeType || '').toLowerCase().includes('dash')) {
+        addDashedPath(content, pts, 2.4, 1.6);
+        content.stroke(strokeStyle);
+      } else {
+        content.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) content.lineTo(pts[i][0], pts[i][1]);
+        content.stroke(strokeStyle);
+      }
     }
 
     // Wires and buses

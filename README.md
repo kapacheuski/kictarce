@@ -40,7 +40,7 @@ VIEWER_ROOTS=/path/to/projects \
 
 Open <http://127.0.0.1:8091/> (or the machine's Tailscale/VPN address on the
 same port). `VIEWER_ROOTS` accepts one or more colon-separated directories; the
-server scans up to 4 levels deep for directories containing `.kicad_pro` or
+server scans up to 6 levels deep for directories containing `.kicad_pro` or
 `.kicad_sch`.
 
 ### Development

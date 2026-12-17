@@ -681,6 +681,22 @@ def parse_schematic_file(path: Path) -> SheetFileData:
                     "fill": _fill_type(node),
                 }
             )
+        elif key == "rectangle":
+            start = sx.child(node, "start")
+            end = sx.child(node, "end")
+            if start and end:
+                x1, y1 = sx.xy(start)
+                x2, y2 = sx.xy(end)
+                width, stype = _stroke(node)
+                polylines.append(
+                    {
+                        "uuid": sx.atom(sx.child(node, "uuid"), 1, "") or "",
+                        "points": [(x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1)],
+                        "width": width,
+                        "stroke_type": stype,
+                        "fill": _fill_type(node),
+                    }
+                )
 
     return SheetFileData(
         path=path,

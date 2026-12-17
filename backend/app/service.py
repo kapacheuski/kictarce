@@ -14,6 +14,8 @@ from kicad.pcb import build_pcb_scene
 from kicad.project import ProjectData, load_project, project_summary
 from kicad.scene import build_schematic_scene, net_definitions
 
+MAX_SCAN_DEPTH = 6
+
 SKIP_DIRS = {
     ".git",
     ".hg",
@@ -89,7 +91,7 @@ class ProjectManager:
                 dirnames[:] = sorted(
                     d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
                 )
-                if len(current.parts) - base_depth > 4:
+                if len(current.parts) - base_depth > MAX_SCAN_DEPTH:
                     dirnames[:] = []
                     continue
                 if self._is_project_dir(current):
@@ -120,18 +122,6 @@ class ProjectManager:
                 continue
             summary = project_summary(entry.project)
             summary["directory"] = str(entry.directory)
-            try:
-                pcb = self.get_pcb_scene(pid)
-                summary["boardStats"] = {
-                    "layers": len(pcb.get("layers", [])),
-                    "footprints": len(pcb.get("footprints", [])),
-                    "pads": len(pcb.get("pads", [])),
-                    "tracks": len(pcb.get("tracks", [])) + len(pcb.get("arcs", [])),
-                    "zones": len(pcb.get("zones", [])),
-                    "nets": len(pcb.get("nets", [])),
-                }
-            except Exception:
-                summary["boardStats"] = None
             summary["hasBoard"] = self._board_path(entry) is not None
             projects.append(summary)
         return projects
@@ -217,7 +207,22 @@ class ProjectManager:
 
     def get_summary(self, project_id: str) -> dict[str, Any]:
         entry = self.get_entry(project_id)
-        return project_summary(entry.project)
+        summary = project_summary(entry.project)
+        summary["directory"] = str(entry.directory)
+        summary["hasBoard"] = self._board_path(entry) is not None
+        try:
+            pcb = self.get_pcb_scene(project_id)
+            summary["boardStats"] = {
+                "layers": len(pcb.get("layers", [])),
+                "footprints": len(pcb.get("footprints", [])),
+                "pads": len(pcb.get("pads", [])),
+                "tracks": len(pcb.get("tracks", [])) + len(pcb.get("arcs", [])),
+                "zones": len(pcb.get("zones", [])),
+                "nets": len(pcb.get("nets", [])),
+            }
+        except Exception:
+            summary["boardStats"] = None
+        return summary
 
     def find_sheet(self, project_id: str, *, sheet_id: str | None = None, file: str | None = None) -> str:
         project = self.get_project_data(project_id)
