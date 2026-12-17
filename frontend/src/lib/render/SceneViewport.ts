@@ -359,6 +359,8 @@ export class SceneViewport {
     }
   >();
   private pcbLayerByTech = new Map<string, { order: number; group: string; color: string; name: string }>();
+  /** Stackup layer names from top side to bottom side (outermost first). */
+  private stackupOrderTopDown: string[] = [];
   private zoneBBoxes = new Map<string, [number, number, number, number]>();
   private padsByFootprint = new Map<string, PcbPad[]>();
   private pcbAppearance: PcbAppearance | null = null;
@@ -1828,6 +1830,14 @@ export class SceneViewport {
     for (const l of scene.layers) {
       this.pcbLayerByTech.set(l.technicalName, { order: l.order, group: l.group, color: l.color, name: l.name });
     }
+    const stackupNames: string[] = [];
+    for (const item of scene.stackup ?? []) {
+      const name = typeof item.name === 'string' ? item.name : '';
+      if (name && this.pcbLayerByTech.has(name) && !stackupNames.includes(name)) {
+        stackupNames.push(name);
+      }
+    }
+    this.stackupOrderTopDown = stackupNames;
     // Pad lookup for footprint selection/bboxes and hit tests.
     for (const pad of scene.pads) {
       if (!pad.ref) continue;
@@ -1913,6 +1923,29 @@ export class SceneViewport {
   private layerOrderFor(tech: string, activeSide: 'top' | 'bottom'): number {
     const info = this.pcbLayerByTech.get(tech);
     const base = info?.order ?? 80;
+    const stack = this.stackupOrderTopDown;
+    if (stack.length) {
+      const idx = stack.indexOf(tech);
+      if (idx >= 0) {
+        // Stackup runs from top surface to bottom surface. Draw bottom-most
+        // first (lower order) and top-most last (higher order), reversing the
+        // whole stack when the board is flipped to the bottom view.
+        const rank = activeSide === 'top' ? stack.length - idx : idx + 1;
+        return 1000 + rank * 10;
+      }
+      // Board edge / margin stays visible above the stack.
+      if (tech === 'Edge.Cuts' || tech === 'Margin') return 5000 + base;
+      // Side-specific non-stackup annotations (Fab, Courtyard, etc.) stay on
+      // their own side of the board when viewed and swap with the flip.
+      const isFront = tech.startsWith('F.');
+      const isBack = tech.startsWith('B.');
+      if (isFront || isBack) {
+        const sameSide = activeSide === 'top' ? isFront : isBack;
+        return sameSide ? 3000 + base : 500 + base;
+      }
+      return 2500 + base;
+    }
+    // Fallback when no stackup definition exists.
     if (activeSide === 'top') return base;
     // Bottom view: swap copper order and mirror technical layer stacking.
     if (tech === 'F.Cu') return 10;
@@ -1933,7 +1966,7 @@ export class SceneViewport {
   private effectiveLayerOrder(tech: string, appearance?: PcbAppearance | null): number {
     const app = appearance ?? this.lastState?.pcbAppearance ?? this.pcbAppearance;
     // A layer explicitly clicked in the layer panel is rendered on top.
-    if (app?.activeLayer === tech) return 1000;
+    if (app?.activeLayer === tech) return 100000;
     return this.layerOrderFor(tech, app?.activeSide ?? 'top');
   }
 
@@ -2670,7 +2703,7 @@ export class SceneViewport {
     const activeLayer = appearance?.activeLayer ?? null;
     const layerRank = (tech: string): number => {
       if (!this.pcbLayerByTech.has(tech)) return -1;
-      if (activeLayer === tech) return 1000;
+      if (activeLayer === tech) return 100000;
       return this.layerOrderFor(tech, activeSide);
     };
     let best: HitResult | null = null;
