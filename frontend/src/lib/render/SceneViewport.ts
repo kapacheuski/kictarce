@@ -1522,7 +1522,7 @@ export class SceneViewport {
       fileText.position.set(sheet.x + 1.3, sheet.y + 4.6);
       texts.addChild(fileText);
       for (const pin of sheet.pins) {
-        const fontSize = 1.0;
+        const fontSize = 1.1;
         const pinText = makeText(pin.name, fontSize, theme.sheetText, {
           ax: 0.5,
           ay: 0.5,
@@ -1539,7 +1539,13 @@ export class SceneViewport {
           const ph = Math.max(1.0, pinText.height) + padY * 2;
           const x0 = onRight ? pin.x - pw : pin.x;
           const y0 = pin.y - ph / 2;
-          const pts = portShapePoints(pin.kind, x0, y0, pw, ph, onRight ? 'right' : 'left');
+          // KiCad draws sheet-pin input/output icons using the opposite
+          // hierarchical-label shape: input pins point into the sheet and
+          // output pins point out of it.
+          const pinKind = (pin.kind || '').toLowerCase();
+          const shapeKind =
+            pinKind === 'input' ? 'output' : pinKind === 'output' ? 'input' : pin.kind;
+          const pts = portShapePoints(shapeKind, x0, y0, pw, ph, onRight ? 'right' : 'left');
           const fillColor = mixColor(theme.sheetFill, theme.sheet, 0.16);
           if (pts) {
             const flat = pts.flatMap((p) => [p[0], p[1]]);
@@ -1703,7 +1709,8 @@ export class SceneViewport {
     }
 
     // pins
-    const pinFontSize = 0.85;
+    const pinFontSize = 1.0;
+    const pinNumberSize = 0.9;
     const showPinText = sym.pins.length >= 5 && !sym.power;
     for (const pin of sym.pins) {
       if (pin.hidden) continue;
@@ -1736,14 +1743,19 @@ export class SceneViewport {
         if (pin.showNumber && pin.number) {
           const midX = (pin.x + pin.ex) / 2;
           const midY = (pin.y + pin.ey) / 2;
-          const numGap = 0.58;
           const isHorizontal = Math.abs(ux) >= Math.abs(uy);
-          // Keep horizontal pin numbers above the pin on both sides, and
-          // vertical pin numbers beside the pin, with a clear gap so they do
-          // not touch the pin line or overlap the body edge.
-          const mx = isHorizontal ? midX : midX - numGap;
-          const my = isHorizontal ? midY - numGap : midY;
-          const num = makeText(pin.number, 0.72, theme.pinText, { font: FONT_MONO, weight: '400', ax: 0.5, ay: 0.5 });
+          const num = makeText(pin.number, pinNumberSize, theme.pinText, {
+            font: FONT_MONO,
+            weight: '400',
+            ax: 0.5,
+            ay: 0.5,
+          });
+          // Use the actual text bounds to keep a clear gap between the number
+          // and the pin line: horizontal pin numbers sit above the pin on both
+          // sides; vertical pin numbers sit beside it.
+          const lineGap = 0.16;
+          const mx = isHorizontal ? midX : midX - (num.width / 2 + lineGap);
+          const my = isHorizontal ? midY - (num.height / 2 + lineGap) : midY;
           num.position.set(mx, my);
           texts.addChild(num);
         }
