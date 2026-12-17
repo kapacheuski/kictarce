@@ -130,58 +130,111 @@ login fails behind an unusual proxy; otherwise leave it unset. User management
 (`/api/auth/users`) requires an admin session, and project import endpoints are
 admin-only once authentication is enabled.
 
-### GitHub sync
+### GitHub sync and authorization
 
 Admin users get a **GitHub** button in the top bar (and command palette). The
-viewer tracks every Git repository imported through **Add project → Git
-repository** (including repositories cloned before this feature) and checks it
-for new commits on a schedule (`KICTARCE_GITHUB_POLL_INTERVAL`, default 60
-seconds). When a pushed commit is found, the server runs a shallow
-`git fetch` + `git reset --hard FETCH_HEAD` in the internal projects folder,
-invalidates the project cache, and publishes `project.changed` over SSE. Open
-viewers reload the schematic/PCB automatically while keeping their camera and
-selection.
+viewer can:
 
-Connection options (configured as admin):
+- list repositories accessible to your GitHub App installation or token,
+- clone and track a repository in one click,
+- check tracked repositories for new commits on a schedule
+  (`KICTARCE_GITHUB_POLL_INTERVAL`, default 60 seconds),
+- run a shallow `git fetch` + `git reset --hard FETCH_HEAD` when GitHub has a
+  newer commit, invalidate the project cache, and publish `project.changed`
+  over SSE so open viewers refresh automatically while keeping camera and
+  selection.
 
-- **Personal access token** — paste it in the GitHub dialog or set
-  `KICTARCE_GITHUB_TOKEN` (or `GITHUB_TOKEN`). For private repositories a
-  fine-grained token with **Repository contents: Read-only** (plus Metadata:
-  Read-only) is enough. The dialog token is stored in `/data/sync.db` (mode
-  0600 in the persistent data volume), never returned by the API and never
-  stored in `.git/config`.
-- **GitHub App** — automatic installation-token refresh. Create the app in
-  GitHub → Settings → Developer settings → GitHub Apps, disable the webhook,
-  grant **Repository permissions → Contents: Read-only** (Metadata is
-  included), install it on the repository/org, and download a private key.
-  Then upload the `.pem` file in the viewer's **GitHub** dialog together with
-  the numeric App ID (installation ID optional; auto-detected if omitted).
-  KicTarce validates the RSA key, writes it atomically to
-  `/data/github-app.pem` with mode `0600` (inside the private persistent
-  volume, owned by UID `10001`), never returns or logs its contents, and
-  invalidates cached tokens when credentials change. The file can be removed
-  from the same dialog. Server environment variables are still supported:
-  ```env
-  KICTARCE_GITHUB_APP_ID=123456
-  KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional
-  KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
-  # or KICTARCE_GITHUB_APP_PRIVATE_KEY with inline PEM / \n escapes
-  ```
-  Credentials saved in the viewer override env-provided App credentials;
-  removing them falls back to env. When an App is configured it takes priority
-  over stored/env tokens.
-- **Public repositories** work without any credentials; the viewer uses
-  `git ls-remote` over HTTPS to detect updates. Private repositories need one of
-  the options above.
+Public repositories work **without** any GitHub credentials. For private
+repositories configure either a **GitHub App** or a **Personal access token**.
 
-The GitHub dialog shows tracked repositories, last commit, last check/update
-time, errors, an **Auto** toggle per repository, **Sync now**, **Sync all**, and
-**Test connection**. It also has an **Available repositories** browser: it lists
-repos accessible to the configured GitHub App installation or personal token,
-lets you filter them, and adds an accessible repo in one click (cloning it and
-enabling auto-sync). The background poller runs even when `VIEWER_WATCH=0`;
-set `KICTARCE_GITHUB_POLL_INTERVAL=0` to disable automatic polling and sync
-manually only.
+#### Option A — GitHub App (recommended for private / organization repos)
+
+1. In GitHub open **Settings → Developer settings → GitHub Apps → New GitHub
+   App**.
+   - **GitHub App name:** e.g. `KicTarce`
+   - **Homepage URL:** your viewer URL (or the repository URL) — required by
+     GitHub but not used for auth
+   - **Identifying and authorizing users / Redirect URI:** leave empty
+     (KicTarce uses installation tokens, not OAuth user login)
+   - **Webhook → Active:** unchecked
+   - **Repository permissions:** `Contents: Read-only`,
+     `Metadata: Read-only` (selected automatically); everything else
+     `No access`
+   - **Where can this GitHub App be installed:** choose the account/org owning
+     the repositories
+   - Click **Create GitHub App**
+2. On the app **General** page:
+   - Note the numeric **App ID** (not the Client ID).
+   - Click **Generate a private key** and keep the downloaded `.pem` file.
+3. Open the app's **Install App** tab → **Install** it on your account/org and
+   select the KiCad repositories (or **All repositories**).
+4. In KicTarce (logged in as admin) open **GitHub** in the top bar →
+   **Connection → GitHub App credentials**:
+   - **App ID:** paste the numeric App ID
+   - **Installation ID:** optional — leave blank to auto-detect if the app has
+     one installation
+   - **Private key (.pem):** click **Choose .pem** and select the downloaded
+     file
+   - Click **Save App** — KicTarce validates the RSA key, stores it atomically
+     as `/data/github-app.pem` with mode `0600` in the persistent
+     `kictarce-data` volume, and tests the connection automatically.
+5. Under **Available repositories**, find the repo and click **Add**. KicTarce
+   clones it into `/data/projects` and enables auto-sync. Pushes are pulled
+   automatically within the poll interval (or use **Sync now**).
+
+Server environment variables are also supported instead of the dialog:
+
+```env
+KICTARCE_GITHUB_APP_ID=123456
+KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional; auto-detected if omitted
+KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
+# or inline PEM contents with \n escapes:
+# KICTARCE_GITHUB_APP_PRIVATE_KEY=-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----
+```
+
+App credentials saved in the viewer override env-provided App credentials;
+removing them from the dialog falls back to env. When a GitHub App is
+configured it takes priority over personal/env tokens. The private key is never
+returned by the API, never logged and never written to `.git/config`.
+
+#### Option B — Personal access token
+
+1. In GitHub open **Settings → Developer settings → Personal access tokens →
+   Fine-grained tokens → Generate new token**.
+   - **Repository access:** select the repositories (or all repositories)
+   - **Repository permissions:** `Contents: Read-only`;
+     `Metadata: Read-only` is included automatically
+   - Generate the token and copy it.
+   - For a classic token, the `repo` scope is required for private repos
+     (`public_repo` is enough for public repos only).
+2. In KicTarce as admin open **GitHub** → **Connection → Personal access
+   token**, paste the token and click **Save**, then **Test connection**.
+   - The token is stored server-side in `/data/sync.db` with mode `0600`,
+     never returned by the API and never stored in `.git/config`.
+   - Alternatively set it in the environment:
+     ```env
+     KICTARCE_GITHUB_TOKEN=github_pat_...
+     # GITHUB_TOKEN is also accepted
+     ```
+3. Open **Available repositories**, filter if needed, and click **Add** next to
+   a repository.
+
+#### Sync controls and troubleshooting
+
+- **Available repositories** lists what the configured GitHub App installation
+  or token can access. Click **Refresh** after changing repo access.
+- **Empty available list:** for a GitHub App make sure the repository is
+  selected under **Install App**; for a token make sure it has **Contents:
+  Read** access to that repo.
+- **Tracked repositories** shows commit, last checked/updated time, last error,
+  an **Auto** toggle, **Sync now**, and **Sync all**.
+- Set `KICTARCE_GITHUB_POLL_INTERVAL=0` to disable background polling; manual
+  **Sync now** still works. Background polling runs even when `VIEWER_WATCH=0`.
+- **GitHub App token errors** (“No installations found”, “A JSON web token could
+  not be decoded”): verify the numeric App ID, that the app is installed, and
+  that the uploaded `.pem` belongs to the same app.
+- The legacy **Add project → Git repository** dialog still works and tracked Git
+  imports (including ones cloned before this feature) are discovered on startup.
 
 ### Development
 
@@ -336,66 +389,165 @@ docs/           plan, architecture, modern features, implementation, API, realti
 deploy/         Dockerfile and compose file for read-only server deployment
 ```
 
-### Docker
+## Docker installation
 
 The repository includes a multi-stage [`deploy/Dockerfile`](deploy/Dockerfile)
-and [`deploy/docker-compose.yml`](deploy/docker-compose.yml) for server
-deployment. The image builds the Svelte frontend, runs the FastAPI backend as a
-non-root user, includes a healthcheck, and mounts KiCad projects read-only.
+and [`deploy/docker-compose.yml`](deploy/docker-compose.yml). The image builds
+the Svelte frontend, runs the FastAPI backend as non-root UID/GID `10001`,
+includes `git` and a healthcheck, and stores runtime data in a named volume.
 
-Quick start:
+### Requirements
+
+- Docker Engine with Compose v2 (`docker compose version`)
+- `git` on the host (to clone this repository)
+- A host directory containing KiCad projects (optional — projects can also be
+  added later from the viewer)
+
+### 1. Clone and configure
 
 ```bash
+git clone https://github.com/kapacheuski/kictarce.git
+cd kictarce
+
+# Optional: host directory with existing KiCad projects (mounted read-only)
+sudo mkdir -p /srv/kictarce-projects
+sudo chmod -R a+rX /srv/kictarce-projects
+
 cp deploy/.env.example deploy/.env
-# edit deploy/.env:
-#   VIEWER_PROJECTS_DIR=/path/to/kicad/projects
-#   KICTARCE_PORT=8091
-#   VIEWER_WATCH=1
-make docker-up
 ```
 
-Or with Compose directly:
+Edit `deploy/.env`:
+
+```env
+# Host directory with KiCad projects (read-only mount at /projects)
+VIEWER_PROJECTS_DIR=/srv/kictarce-projects
+
+# Host port for http://SERVER_IP:8091/
+KICTARCE_PORT=8091
+
+# Live filesystem updates
+VIEWER_WATCH=1
+
+# Application authentication (recommended)
+KICTARCE_AUTH=1
+KICTARCE_ADMIN_USERNAME=admin
+KICTARCE_ADMIN_PASSWORD=choose-a-strong-password
+
+# GitHub auto-sync (optional; can also be configured in the viewer UI)
+KICTARCE_GITHUB_POLL_INTERVAL=60
+# Personal access token alternative to the GitHub dialog:
+# KICTARCE_GITHUB_TOKEN=github_pat_...
+# GitHub App alternative to configuring in the viewer (see below):
+# KICTARCE_GITHUB_APP_ID=123456
+# KICTARCE_GITHUB_APP_INSTALLATION_ID=789012
+# KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
+
+KICTARCE_IMAGE=kictarce:latest
+```
+
+> `KICTARCE_ADMIN_PASSWORD` is only used to bootstrap the initial admin user
+> in `/data/auth.db`. Change the password later from the account menu or CLI.
+> Keep `deploy/.env` private; it is ignored by git.
+
+### 2. Start the container
 
 ```bash
 docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+# or: make docker-up
 ```
 
-Open <http://SERVER:8091/>. The projects directory is mounted read-only at
-`/projects`; live filesystem updates work through the bind mount. Git clones
-and ZIP uploads added from the viewer are stored in the internal folder
-`/data/projects` (persisted in the `kictarce-data` volume), separate from the
-read-only bind mount. The runtime image includes `git` for Git imports.
-Authentication data (users/sessions) lives in `/data/auth.db` in the same
-volume; set `KICTARCE_ADMIN_USERNAME` / `KICTARCE_ADMIN_PASSWORD` in
-`deploy/.env` to bootstrap the first admin. See **Authentication and users**
-above for roles and CLI management.
+Open `http://SERVER_IP:8091/` and sign in with
+`KICTARCE_ADMIN_USERNAME` / `KICTARCE_ADMIN_PASSWORD`.
 
-Useful commands:
+The stack publishes `KICTARCE_PORT` (default `8091`) on the host and maps it to
+container port `8000`. If `8091` is taken, change `KICTARCE_PORT` in
+`deploy/.env` and restart.
+
+### 3. Configure GitHub authorization
+
+After login as admin, open **GitHub** in the top bar and choose one of:
+
+- **GitHub App (recommended for private repositories):** create a GitHub App
+  with **Repository permissions → Contents: Read-only**, install it on your
+  repository/account, then upload its numeric **App ID** and `.pem` private key
+  in **Connection → GitHub App credentials** and click **Save App**.
+  The key is validated and stored securely at `/data/github-app.pem` (mode
+  `0600`) in the persistent volume.
+- **Personal access token:** create a fine-grained token with **Repository
+  contents: Read-only**, paste it in **Connection → Personal access token**,
+  click **Save**, then **Test connection**. It is stored in `/data/sync.db`
+  (mode `0600`) in the persistent volume.
+
+Then use **Available repositories** to list repos accessible to the App/token
+and click **Add** to clone and track one. Pushed commits are pulled
+automatically every `KICTARCE_GITHUB_POLL_INTERVAL` seconds and open viewers
+refresh via live events. See **GitHub sync and authorization** above for the
+full step-by-step GitHub App / token setup.
+
+### Data and volumes
+
+- `kictarce-data:/data` — persistent container data:
+  - `/data/auth.db` — users, password hashes and sessions
+  - `/data/sync.db` — GitHub token and tracked-repository metadata
+  - `/data/github-app.pem` — uploaded GitHub App private key (mode `0600`)
+  - `/data/projects` — projects cloned via Git or uploaded as ZIP
+- Mounted read-only at `/projects`: the host `VIEWER_PROJECTS_DIR` directory
+  (optional; empty by default). Files are watched live through the bind mount
+  when `VIEWER_WATCH=1`.
+
+### Useful Docker commands
 
 ```bash
 make docker-logs        # follow logs
 make docker-ps          # show container/health status
-make docker-down        # stop and remove the service
 make docker-up          # rebuild and restart after updates
-docker compose -f deploy/docker-compose.yml ps
+make docker-down        # stop and remove the service
+
+# Update to the latest dev code while keeping /data
+git pull origin dev
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+
+# User management / password recovery inside the container
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml \
+  exec kictarce python -m app.auth_cli list-users
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml \
+  exec kictarce python -m app.auth_cli set-password admin
 ```
 
-Without Compose:
+### Without Compose (docker run)
 
 ```bash
 docker build -f deploy/Dockerfile -t kictarce:latest .
+
+docker volume create kictarce-data
 docker run -d --name kictarce --restart unless-stopped \
   -p 8091:8000 \
-  -v /path/to/kicad/projects:/projects:ro \
+  -v /srv/kictarce-projects:/projects:ro \
+  -v kictarce-data:/data \
+  -e VIEWER_WATCH=1 \
+  -e KICTARCE_AUTH=1 \
+  -e KICTARCE_ADMIN_USERNAME=admin \
+  -e KICTARCE_ADMIN_PASSWORD='choose-a-strong-password' \
+  -e KICTARCE_GITHUB_POLL_INTERVAL=60 \
   kictarce:latest
 ```
 
+For a GitHub App via environment instead of the UI, add
+`-e KICTARCE_GITHUB_APP_ID=123456` and
+`-e KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem`, after placing
+the `.pem` in the `kictarce-data` volume (or pass
+`-e KICTARCE_GITHUB_APP_PRIVATE_KEY` with inline PEM). For a token add
+`-e KICTARCE_GITHUB_TOKEN=...`.
+
 Notes:
 - The runtime container runs as UID/GID `10001`; ensure mounted project files
-  are readable by that user (world-readable `644`/`755` works).
-- For exposure outside a trusted LAN/Tailscale network, put a reverse proxy in
-  front with SSE buffering disabled for `/api/events` and long read timeouts.
+  are readable by that user (`644` files / `755` directories work).
+- For exposure outside a trusted LAN/Tailscale network, put an HTTPS reverse
+  proxy in front with SSE buffering disabled for `/api/events` and long read
+  timeouts. Session cookies auto-detect HTTPS via `X-Forwarded-Proto`; override
+  with `KICTARCE_COOKIE_SECURE=1/0` if needed.
 - `VIEWER_WATCH=0` disables the live filesystem watcher if inotify is not
-  available or not desired.
+  available or not desired. GitHub polling still runs unless
+  `KICTARCE_GITHUB_POLL_INTERVAL=0`.
 - For **Dokploy**, use the root-level [`docker-compose.dokploy.yml`](docker-compose.dokploy.yml)
   and follow [`docs/DEPLOY-DOKPLOY.md`](docs/DEPLOY-DOKPLOY.md).
