@@ -1,0 +1,120 @@
+# Deploying KicTarce with Dokploy
+
+KicTarce can be deployed as a **Docker Compose** service in Dokploy using the
+root-level [`docker-compose.dokploy.yml`](../docker-compose.dokploy.yml). That
+stack builds the image from the repository, runs as a non-root user, mounts
+KiCad projects read-only, and exposes container port `8000` for Dokploy/Traefik
+domain routing.
+
+## 1. Prepare the KiCad projects directory on the server
+
+Put the projects (or a parent directory containing multiple projects) somewhere
+on the Dokploy host, for example `/srv/kictarce-projects`.
+
+```bash
+sudo mkdir -p /srv/kictarce-projects
+# copy/clone/rsync your KiCad projects here, e.g.:
+# sudo git clone <your-projects-repo> /srv/kictarce-projects
+```
+
+The container runs as UID/GID `10001`, so the mounted files must be readable by
+that user. Directories need execute permission and files need read permission:
+
+```bash
+sudo chmod -R a+rX /srv/kictarce-projects
+```
+
+If your files use restrictive permissions, either use ACLs or choose a shared
+group/ownership:
+
+```bash
+# Option 1: ACL (if available)
+sudo setfacl -R -m u:10001:rX /srv/kictarce-projects
+
+# Option 2: ownership (only if appropriate for your server)
+sudo chown -R 10001:10001 /srv/kictarce-projects
+```
+
+`VIEWER_PROJECTS_DIR` can point to one project or to a parent directory; the
+scanner recursively finds directories containing `.kicad_pro` or `.kicad_sch`
+(up to 6 levels deep).
+
+## 2. Add the project in Dokploy
+
+1. In Dokploy, create a project (for example **KicTarce**).
+2. Add a new **Compose** service (Docker Compose deployment) connected to the
+   Git repository:
+   - Repository: `kapacheuski/kictarce`
+   - Branch: `dev` (or `main` once `dev` has been merged to `main`)
+   - Compose path: `docker-compose.dokploy.yml`
+   - Compose / build type: Docker Compose
+3. In the **Environment** tab add:
+
+   ```env
+   VIEWER_PROJECTS_DIR=/srv/kictarce-projects
+   VIEWER_WATCH=1
+   ```
+
+   `VIEWER_WATCH=0` disables live file watching if you do not want it.
+
+4. Click **Deploy** (or **Rebuild** if the repository is already connected).
+   Dokploy will build the bundled frontend, build the runtime image, and start
+   the `kictarce` service.
+
+## 3. Route a domain to the container
+
+In the Dokploy **Domains** tab for the Compose service:
+
+1. Click **Add Domain**.
+2. Enter your hostname, for example `kictarce.example.com`.
+3. Set:
+   - Service Name: `kictarce`
+   - Container Port: `8000`
+   - Path: `/`
+4. Enable HTTPS / Let's Encrypt (or your DNS/Cloudflare setup).
+5. Save and redeploy if Dokploy asks to apply the new routing.
+
+> **Security note:** application-level authentication is not implemented yet.
+> Do not expose KicTarce directly to the public internet without an access
+> layer. Restrict it to Tailscale/VPN, put Cloudflare Access / Dokploy Basic
+> Auth in front, or use a private-only DNS setup.
+
+If you do not want a Traefik domain, you can add a port mapping manually in
+Dokploy / Compose, for example `${KICTARCE_PORT:-8091}:8000`, but the domain
+route is recommended in Dokploy.
+
+## 4. Verify deployment
+
+- Dokploy service status should show **running/healthy**.
+- Open the configured domain (or the mapped host port).
+
+```bash
+curl -f https://kictarce.example.com/api/health
+```
+
+Expected response contains `"status":"ok"`.
+
+## 5. Updating KicTarce
+
+- Configure the GitHub webhook / **Auto Deploy** in Dokploy if you want pushes
+  to trigger a rebuild and redeploy.
+- Otherwise click **Deploy / Rebuild** in Dokploy after pulling changes.
+- Rebuilding the KicTarce image is only needed when KicTarce code changes.
+  Changes to KiCad project files in `/srv/kictarce-projects` are picked up live
+  through the read-only bind mount (when `VIEWER_WATCH=1`).
+
+## Troubleshooting
+
+- **No projects found:** check `VIEWER_PROJECTS_DIR` is an absolute path on the
+  Dokploy host, and that files are readable by UID `10001`:
+  ```bash
+  sudo -u '#10001' ls /srv/kictarce-projects
+  ```
+- **Container unhealthy:** inspect Dokploy deployment logs. The healthcheck
+  calls `http://127.0.0.1:8000/api/health` inside the container.
+- **HTML loads but API/SSE fails:** make sure the Dokploy domain routes to
+  service `kictarce`, port `8000`. Traefik normally streams SSE; if you put
+  another reverse proxy in front, disable response buffering for `/api/events`
+  and use long read timeouts.
+- **Out of memory on large boards:** increase the memory limit for the service
+  in Dokploy; scene parsing is cached in memory per project.

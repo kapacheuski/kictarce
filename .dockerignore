@@ -24,3 +24,8 @@ deploy/.env
 data
 out
 *.log
+
+# Documentation / fixtures are not needed in the runtime image
+docs
+fixtures
+README.md

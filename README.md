@@ -291,3 +291,5 @@ Notes:
   front with SSE buffering disabled for `/api/events` and long read timeouts.
 - `VIEWER_WATCH=0` disables the live filesystem watcher if inotify is not
   available or not desired.
+- For **Dokploy**, use the root-level [`docker-compose.dokploy.yml`](docker-compose.dokploy.yml)
+  and follow [`docs/DEPLOY-DOKPLOY.md`](docs/DEPLOY-DOKPLOY.md).
