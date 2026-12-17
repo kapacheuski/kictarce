@@ -12,8 +12,12 @@ frontend/dist/
 frontend/.svelte-kit/
 .vite/
 
+# Local deployment config
+deploy/.env
+
 # Runtime data
 .cache/
+data/
 out/
 *.log
 frontend/playwright-report/

@@ -5,8 +5,10 @@ VIEWER_ROOTS ?= $(abspath $(CURDIR)/..)
 PORT ?= 8091
 HOST ?= 0.0.0.0
 URL ?= http://127.0.0.1:$(PORT)
+DOCKER_COMPOSE ?= docker compose
+COMPOSE_FILE ?= deploy/docker-compose.yml
 
-.PHONY: help bootstrap venv install-backend install-frontend dev-backend dev-frontend build-frontend serve test test-backend test-frontend check clean
+.PHONY: help bootstrap venv install-backend install-frontend dev-backend dev-frontend build-frontend serve test test-backend test-frontend check clean docker-build docker-up docker-down docker-logs docker-ps
 
 help:
 	@echo "KicTarce targets:"
@@ -17,6 +19,11 @@ help:
 	@echo "  make serve           Build frontend and serve the complete viewer on :$(PORT)"
 	@echo "  make test            Run backend pytest and frontend vitest"
 	@echo "  make check           Run svelte-check and Python sanity checks"
+	@echo "  make docker-build    Build the KicTarce Docker image"
+	@echo "  make docker-up       Build and start the Docker Compose service"
+	@echo "  make docker-down     Stop and remove the Docker Compose service"
+	@echo "  make docker-logs     Follow container logs"
+	@echo "  make docker-ps       Show container status"
 
 $(VENV)/bin/python:
 	$(PYTHON) -m venv $(VENV)
@@ -56,3 +63,18 @@ check: install-backend install-frontend
 
 clean:
 	rm -rf frontend/dist frontend/.svelte-kit backend/__pycache__ backend/kicad/__pycache__ backend/app/__pycache__ backend/tests/__pycache__ .pytest_cache backend/.pytest_cache
+
+docker-build:
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) build
+
+docker-up:
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) up -d --build
+
+docker-down:
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) down
+
+docker-logs:
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) logs -f --tail=100
+
+docker-ps:
+	$(DOCKER_COMPOSE) -f $(COMPOSE_FILE) ps

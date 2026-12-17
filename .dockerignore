@@ -1,0 +1,26 @@
+# Version control / editor
+.git
+.gitignore
+.idea
+.vscode
+.DS_Store
+
+# Local environments and caches
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+frontend/node_modules
+frontend/dist
+frontend/.svelte-kit
+frontend/test-results
+frontend/playwright-report
+
+# Local deployment files and runtime data
+deploy/.env
+.env
+data
+out
+*.log

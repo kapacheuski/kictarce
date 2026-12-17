@@ -3,15 +3,35 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: kictarce:local
+    image: "${KICTARCE_IMAGE:-kictarce:latest}"
     restart: unless-stopped
+    init: true
     ports:
-      - "8091:8000"
+      - "${KICTARCE_PORT:-8091}:8000"
     environment:
       VIEWER_ROOTS: /projects
+      VIEWER_HOST: 0.0.0.0
       VIEWER_PORT: "8000"
+      VIEWER_WATCH: "${VIEWER_WATCH:-1}"
     volumes:
       # Read-only: the viewer never writes to KiCad project directories.
-      - ${VIEWER_PROJECTS_DIR:-../..}:/projects:ro
+      - "${VIEWER_PROJECTS_DIR:-../..}:/projects:ro"
+      # Writable application data (for future auth/user config, etc.).
+      - kictarce-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     labels:
       - "com.kictarce.service=kictarce"
+
+volumes:
+  kictarce-data:

@@ -237,11 +237,57 @@ deploy/         Dockerfile and compose file for read-only server deployment
 
 ### Docker
 
+The repository includes a multi-stage [`deploy/Dockerfile`](deploy/Dockerfile)
+and [`deploy/docker-compose.yml`](deploy/docker-compose.yml) for server
+deployment. The image builds the Svelte frontend, runs the FastAPI backend as a
+non-root user, includes a healthcheck, and mounts KiCad projects read-only.
+
+Quick start:
+
 ```bash
-VIEWER_PROJECTS_DIR=/path/to/projects \
-  docker compose -f deploy/docker-compose.yml up --build -d
+cp deploy/.env.example deploy/.env
+# edit deploy/.env:
+#   VIEWER_PROJECTS_DIR=/path/to/kicad/projects
+#   KICTARCE_PORT=8091
+#   VIEWER_WATCH=1
+make docker-up
 ```
 
-The project directory is mounted read-only at `/projects`; open port `8091`
-(or put a reverse proxy in front with SSE response buffering disabled and bind
-only to Tailscale/VPN).
+Or with Compose directly:
+
+```bash
+docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+```
+
+Open <http://SERVER:8091/>. The projects directory is mounted read-only at
+`/projects`; live filesystem updates work through the bind mount. A named
+volume (`kictarce-data`) is mounted at `/data` for future persistent server
+state such as authentication data.
+
+Useful commands:
+
+```bash
+make docker-logs        # follow logs
+make docker-ps          # show container/health status
+make docker-down        # stop and remove the service
+make docker-up          # rebuild and restart after updates
+docker compose -f deploy/docker-compose.yml ps
+```
+
+Without Compose:
+
+```bash
+docker build -f deploy/Dockerfile -t kictarce:latest .
+docker run -d --name kictarce --restart unless-stopped \
+  -p 8091:8000 \
+  -v /path/to/kicad/projects:/projects:ro \
+  kictarce:latest
+```
+
+Notes:
+- The runtime container runs as UID/GID `10001`; ensure mounted project files
+  are readable by that user (world-readable `644`/`755` works).
+- For exposure outside a trusted LAN/Tailscale network, put a reverse proxy in
+  front with SSE buffering disabled for `/api/events` and long read timeouts.
+- `VIEWER_WATCH=0` disables the live filesystem watcher if inotify is not
+  available or not desired.
