@@ -466,8 +466,10 @@ export class SceneViewport {
   readonly kind: PaneKind;
   private container: HTMLElement;
   private callbacks: ViewportCallbacks;
-  private app: Application | null = null;
+  private baseApp: Application | null = null;
+  private overlayApp: Application | null = null;
   private worldBase = new Container();
+  private worldTrackLabels = new Container();
   private worldOverlay = new Container();
   private baseRoot = new Container();
   private overlayRoot = new Container();
@@ -483,7 +485,15 @@ export class SceneViewport {
   private lastState: ViewportState | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private pendingFit = true;
-  private rafId: number | null = null;
+  private baseRafId: number | null = null;
+  private overlayRafId: number | null = null;
+  // Signatures used to skip redundant rebuilds / renders.
+  private overlaySig = '';
+  private pcbAppearanceSig = '';
+  private dimSig = '';
+  private overlayLabelsSig = '';
+  private trackLabelsSig = '';
+  private lastTrackLabelInputs = '';
 
   // pointer state
   private pointers = new Map<number, { x: number; y: number }>();
@@ -728,9 +738,10 @@ export class SceneViewport {
 
   private refreshPcbOverlayLabels(): void {
     if (!this.pcbOverlayLabels) return;
-    this.clearRoot(this.pcbOverlayLabels);
     if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) {
-      this.requestRender();
+      if (this.pcbOverlayLabels.children.length) this.clearRoot(this.pcbOverlayLabels);
+      this.overlayLabelsSig = '';
+      this.requestOverlayRender();
       return;
     }
     const scene = this.scene;
@@ -743,14 +754,30 @@ export class SceneViewport {
         highlightNames.set(h.pcbId, h.name);
       }
     }
-    if (!highlightMap.size) {
-      this.requestRender();
-      return;
-    }
     const visibleLayers = new Set<string>();
     for (const l of scene.layers) {
       const st = state.pcbAppearance?.layerStates[l.technicalName];
       if (st ? st.visible : l.visible) visibleLayers.add(l.technicalName);
+    }
+    const sig = [
+      scene.revision,
+      state.resolvedTheme,
+      [...highlightMap.entries()]
+        .map(([id, hex]) => `${id}:${hex}:${highlightNames.get(id) || ''}`)
+        .sort()
+        .join(','),
+      [...visibleLayers].sort().join(','),
+      this.camera.centerX.toFixed(3),
+      this.camera.centerY.toFixed(3),
+      this.camera.scale.toFixed(4),
+      this.camera.flipX ? '1' : '0',
+    ].join('|');
+    if (sig === this.overlayLabelsSig) return;
+    this.overlayLabelsSig = sig;
+    this.clearRoot(this.pcbOverlayLabels);
+    if (!highlightMap.size) {
+      this.requestOverlayRender();
+      return;
     }
     const labelTracks = scene.tracks
       .filter((tr) => tr.net != null && highlightMap.has(tr.net) && visibleLayers.has(tr.layer))
@@ -799,26 +826,41 @@ export class SceneViewport {
         2.5,
       );
     }
-    this.requestRender();
+    this.requestOverlayRender();
   }
 
   private refreshTrackLabels(): void {
     if (!this.trackLabelsRoot) return;
-    this.clearRoot(this.trackLabelsRoot);
     if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) {
-      this.requestRender();
+      if (this.trackLabelsRoot.children.length) this.clearRoot(this.trackLabelsRoot);
+      this.trackLabelsSig = '';
+      this.requestOverlayRender();
       return;
     }
     const scene = this.scene;
     const state = this.lastState;
     const appearance = state.pcbAppearance;
+    const highlightIds = new Set<number>();
+    for (const h of state.highlighted) if (h.pcbId != null) highlightIds.add(h.pcbId);
+    const sig = [
+      scene.revision,
+      state.resolvedTheme,
+      this.pcbAppearanceSig,
+      [...highlightIds].sort().join(','),
+      this.camera.centerX.toFixed(3),
+      this.camera.centerY.toFixed(3),
+      this.camera.scale.toFixed(4),
+      this.camera.flipX ? '1' : '0',
+      `${this.width}x${this.height}`,
+    ].join('|');
+    if (sig === this.trackLabelsSig) return;
+    this.trackLabelsSig = sig;
+    this.clearRoot(this.trackLabelsRoot);
     if (!appearance || appearance.filters.trackNetNames === false) {
-      this.requestRender();
+      this.requestOverlayRender();
       return;
     }
     const theme = state.theme;
-    const highlightIds = new Set<number>();
-    for (const h of state.highlighted) if (h.pcbId != null) highlightIds.add(h.pcbId);
     const p0 = this.camera.screenToWorld(0, 0, this.width, this.height);
     const p1 = this.camera.screenToWorld(this.width, 0, this.width, this.height);
     const p2 = this.camera.screenToWorld(0, this.height, this.width, this.height);
@@ -924,7 +966,7 @@ export class SceneViewport {
         if (count >= 400) break;
       }
     }
-    this.requestRender();
+    this.requestOverlayRender();
   }
 
   constructor(container: HTMLElement, kind: PaneKind, callbacks: ViewportCallbacks) {
@@ -940,35 +982,69 @@ export class SceneViewport {
 
   async init(): Promise<void> {
     if (this.initialized) return;
-    const app = new Application();
-    await app.init({
-      width: Math.max(1, this.container.clientWidth),
-      height: Math.max(1, this.container.clientHeight),
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const resolution = Math.min(window.devicePixelRatio || 1, 2);
+    const baseApp = new Application();
+    await baseApp.init({
+      width: w,
+      height: h,
       backgroundAlpha: 0,
       antialias: true,
       autoDensity: true,
-      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      resolution,
       preference: 'webgl',
       autoStart: false, // render on demand for battery life and smooth static views
     });
     if (this.destroyed) {
-      app.destroy(true, { children: true });
+      baseApp.destroy(true, { children: true });
       return;
     }
-    this.app = app;
-    app.canvas.style.display = 'block';
-    app.canvas.style.width = '100%';
-    app.canvas.style.height = '100%';
+    const overlayApp = new Application();
+    await overlayApp.init({
+      width: w,
+      height: h,
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution,
+      preference: 'webgl',
+      autoStart: false,
+    });
+    if (this.destroyed) {
+      baseApp.destroy(true, { children: true });
+      overlayApp.destroy(true, { children: true });
+      return;
+    }
+    this.baseApp = baseApp;
+    this.overlayApp = overlayApp;
+    const styleCanvas = (canvas: HTMLCanvasElement, zIndex: number) => {
+      canvas.style.display = 'block';
+      canvas.style.position = 'absolute';
+      canvas.style.left = '0';
+      canvas.style.top = '0';
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      canvas.style.zIndex = String(zIndex);
+      canvas.style.pointerEvents = 'none';
+    };
+    styleCanvas(baseApp.canvas, 0);
+    styleCanvas(overlayApp.canvas, 1);
     this.worldBase.addChild(this.baseRoot);
+    this.worldTrackLabels = new Container();
+    this.dimVeil.visible = false;
     this.worldOverlay.addChild(this.overlayRoot);
     this.worldOverlay.addChild(this.rulerRoot);
-    this.dimVeil.visible = false;
-    app.stage.addChild(this.worldBase);
-    app.stage.addChild(this.dimVeil);
-    app.stage.addChild(this.worldOverlay);
-    this.container.appendChild(app.canvas);
-    this.width = Math.max(1, this.container.clientWidth);
-    this.height = Math.max(1, this.container.clientHeight);
+    // Static scene lives in its own WebGL context so selection / highlight
+    // changes only redraw the overlay canvas.
+    baseApp.stage.addChild(this.worldBase);
+    overlayApp.stage.addChild(this.worldTrackLabels);
+    overlayApp.stage.addChild(this.dimVeil);
+    overlayApp.stage.addChild(this.worldOverlay);
+    this.container.appendChild(baseApp.canvas);
+    this.container.appendChild(overlayApp.canvas);
+    this.width = w;
+    this.height = h;
     this.initialized = true;
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.container);
@@ -980,15 +1056,31 @@ export class SceneViewport {
     this.requestRender();
   }
 
-  private requestRender(): void {
-    if (!this.app || this.destroyed || this.rafId != null) return;
-    this.rafId = requestAnimationFrame(() => {
-      this.rafId = null;
-      if (!this.app || this.destroyed) return;
+  private requestBaseRender(): void {
+    if (!this.baseApp || this.destroyed || this.baseRafId != null) return;
+    this.baseRafId = requestAnimationFrame(() => {
+      this.baseRafId = null;
+      if (!this.baseApp || this.destroyed) return;
       try {
-        this.app.render();
+        this.baseApp.render();
       } catch {}
     });
+  }
+
+  private requestOverlayRender(): void {
+    if (!this.overlayApp || this.destroyed || this.overlayRafId != null) return;
+    this.overlayRafId = requestAnimationFrame(() => {
+      this.overlayRafId = null;
+      if (!this.overlayApp || this.destroyed) return;
+      try {
+        this.overlayApp.render();
+      } catch {}
+    });
+  }
+
+  private requestRender(): void {
+    this.requestBaseRender();
+    this.requestOverlayRender();
   }
 
   destroy(): void {
@@ -998,9 +1090,13 @@ export class SceneViewport {
       this.resizeObserver = null;
     }
     this.resizeObserver = null;
-    if (this.rafId != null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+    if (this.baseRafId != null) {
+      cancelAnimationFrame(this.baseRafId);
+      this.baseRafId = null;
+    }
+    if (this.overlayRafId != null) {
+      cancelAnimationFrame(this.overlayRafId);
+      this.overlayRafId = null;
     }
     if (this.trackLabelsTimer != null) {
       window.clearTimeout(this.trackLabelsTimer);
@@ -1010,12 +1106,15 @@ export class SceneViewport {
       window.clearTimeout(this.overlayLabelsTimer);
       this.overlayLabelsTimer = null;
     }
-    if (this.app) {
-      try {
-        this.app.destroy(true, { children: true });
-      } catch {}
-      this.app = null;
+    for (const app of [this.baseApp, this.overlayApp]) {
+      if (app) {
+        try {
+          app.destroy(true, { children: true });
+        } catch {}
+      }
     }
+    this.baseApp = null;
+    this.overlayApp = null;
     this.container.innerHTML = '';
   }
 
@@ -1256,17 +1355,17 @@ export class SceneViewport {
   private updateRulerOverlay(): void {
     this.clearRoot(this.rulerRoot);
     if (!this.rulerActive || !this.lastState || !this.scene) {
-      this.requestRender();
+      this.requestOverlayRender();
       return;
     }
     const p1 = this.rulerPoints[0];
     if (!p1) {
-      this.requestRender();
+      this.requestOverlayRender();
       return;
     }
     const p2 = this.rulerPoints.length >= 2 ? this.rulerPoints[1] : this.rulerHover;
     if (!p2) {
-      this.requestRender();
+      this.requestOverlayRender();
       return;
     }
     const theme = this.lastState.theme;
@@ -1324,17 +1423,18 @@ export class SceneViewport {
       texts.addChild(text);
     }
     this.rulerRoot.addChildAt(pill, 1);
-    this.requestRender();
+    this.requestOverlayRender();
   }
 
   private handleResize(): void {
-    if (!this.app) return;
+    if (!this.baseApp || !this.overlayApp) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     if (w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
-    this.app.renderer.resize(w, h);
+    this.baseApp.renderer.resize(w, h);
+    this.overlayApp.renderer.resize(w, h);
     if (this.pendingFit && this.scene) {
       this.fitScene();
       this.pendingFit = false;
@@ -1350,7 +1450,7 @@ export class SceneViewport {
       ? this.width / 2 + this.camera.centerX * this.camera.scale
       : this.width / 2 - this.camera.centerX * this.camera.scale;
     const ty = this.height / 2 - this.camera.centerY * this.camera.scale;
-    for (const world of [this.worldBase, this.worldOverlay]) {
+    for (const world of [this.worldBase, this.worldTrackLabels, this.worldOverlay]) {
       world.scale.set(sx, this.camera.scale);
       world.position.set(tx, ty);
     }
@@ -1369,21 +1469,27 @@ export class SceneViewport {
    * which otherwise makes overlapping round caps and pads look darker at
    * track corners and junctions.
    */
-  private setDim(active: boolean): void {
+  private setDim(active: boolean): boolean {
+    let sig = 'off';
+    if (active && this.lastState) {
+      const veilAlpha = clamp(this.lastState.dimStrength ?? 0.66, 0, 0.96);
+      if (veilAlpha > 0.001) {
+        sig = `${this.lastState.resolvedTheme}|${this.lastState.theme.canvasBg}|${veilAlpha.toFixed(4)}|${this.width}x${this.height}`;
+      }
+    }
     this.dimActive = active;
+    if (sig === this.dimSig) return false;
+    this.dimSig = sig;
     this.dimVeil.clear();
-    if (!active || !this.lastState) {
+    if (sig === 'off' || !this.lastState) {
       this.dimVeil.visible = false;
-      return;
+      return true;
     }
     const theme = this.lastState.theme;
     const veilAlpha = clamp(this.lastState.dimStrength ?? 0.66, 0, 0.96);
-    if (veilAlpha <= 0.001) {
-      this.dimVeil.visible = false;
-      return;
-    }
     this.dimVeil.rect(0, 0, this.width, this.height).fill({ color: hexToNum(theme.canvasBg), alpha: veilAlpha });
     this.dimVeil.visible = true;
+    return true;
   }
 
   fitScene(): void {
@@ -1395,15 +1501,83 @@ export class SceneViewport {
   }
 
   // --- scene management ----------------------------------------------
-  setScene(scene: SchematicScene | PcbScene | null): void {
+  private pcbAppearanceBaseSig(appearance: PcbAppearance): string {
+    const lsKeys = Object.keys(appearance.layerStates).sort();
+    const layers = lsKeys
+      .map((k) => {
+        const s = appearance.layerStates[k];
+        return `${k}:${s.visible ? 1 : 0}:${s.color}:${s.opacity}`;
+      })
+      .join(',');
+    const f = appearance.filters;
+    const o = appearance.objectOpacity;
+    return [
+      appearance.activeSide,
+      appearance.activeLayer || '',
+      appearance.zoneMode,
+      appearance.highContrast ? 1 : 0,
+      `${o.tracks},${o.vias},${o.pads},${o.zones}`,
+      `${f.references ? 1 : 0}${f.values ? 1 : 0}${f.footprintText ? 1 : 0}${f.hiddenText ? 1 : 0}${f.trackNetNames ? 1 : 0}`,
+      layers,
+    ].join('|');
+  }
+
+  private overlaySignature(state: ViewportState): string {
+    if (this.kind === 'schematic') {
+      const hl = state.highlighted
+        .filter((h) => h.schId != null)
+        .map((h) => `${h.schId}:${h.hex}`)
+        .join(',');
+      return `${hl}|${state.selectedRef}|${state.resolvedTheme}`;
+    }
+    const hl = state.highlighted
+      .filter((h) => h.pcbId != null)
+      .map((h) => `${h.pcbId}:${h.hex}:${h.name}`)
+      .join(',');
+    const app = state.pcbAppearance;
+    const layers = app
+      ? Object.keys(app.layerStates)
+          .sort()
+          .map((k) => {
+            const s = app.layerStates[k];
+            return `${k}:${s.visible ? 1 : 0}:${s.color}`;
+          })
+          .join(',')
+      : '';
+    const f = app?.filters;
+    const filters = f
+      ? `${f.references ? 1 : 0}${f.values ? 1 : 0}${f.footprintText ? 1 : 0}${f.hiddenText ? 1 : 0}`
+      : '';
+    return `${hl}|${state.selectedRef}|${state.resolvedTheme}|${app?.activeSide || ''}|${app?.activeLayer || ''}|${layers}|${filters}`;
+  }
+
+  setScene(scene: SchematicScene | PcbScene | null, state?: ViewportState): void {
+    if (scene === this.scene) {
+      // Same scene object: never rebuild the base on a state/selection change.
+      return;
+    }
+    if (state) {
+      // Keep the latest state available for the upcoming rebuild without
+      // applying it to the old scene first.
+      this.lastState = state;
+      this.container.style.background = state.theme.canvasBg;
+      if (state.pcbAppearance) this.pcbAppearance = state.pcbAppearance;
+      this.rulerActive = !!state.rulerActive;
+    }
     if (!scene) {
       this.scene = null;
       this.sceneKey = '';
       this.clearRoot(this.baseRoot);
+      this.clearRoot(this.worldTrackLabels);
       this.clearRoot(this.overlayRoot);
       this.clearRoot(this.rulerRoot);
       this.rulerPoints = [];
       this.rulerHover = null;
+      this.overlaySig = '';
+      this.pcbAppearanceSig = '';
+      this.overlayLabelsSig = '';
+      this.trackLabelsSig = '';
+      this.lastTrackLabelInputs = '';
       this.setDim(false);
       this.requestRender();
       return;
@@ -1457,6 +1631,7 @@ export class SceneViewport {
     const themeChanged = this.lastState?.resolvedTheme !== state.resolvedTheme;
     const rulerWasActive = this.rulerActive;
     this.rulerActive = !!state.rulerActive;
+    const rulerToggled = rulerWasActive !== this.rulerActive;
     if (!this.rulerActive && rulerWasActive) {
       this.rulerPoints = [];
       this.rulerHover = null;
@@ -1476,12 +1651,13 @@ export class SceneViewport {
     if (this.initialized && this.scene) {
       if (themeChanged) {
         this.buildScene();
-        this.setDim(this.dimActive);
+        this.applyStateToScene(state);
+        this.updateRulerOverlay();
+        this.requestRender();
       } else {
         this.applyStateToScene(state);
+        if (this.rulerActive || rulerToggled) this.updateRulerOverlay();
       }
-      this.updateRulerOverlay();
-      this.requestRender();
     } else if (themeChanged) {
       this.container.style.background = state.theme.canvasBg;
     }
@@ -1499,6 +1675,7 @@ export class SceneViewport {
 
   private buildScene(): void {
     this.clearRoot(this.baseRoot);
+    this.clearRoot(this.worldTrackLabels);
     this.clearRoot(this.overlayRoot);
     this.labelHitBoxes = [];
     this.layerNodes.clear();
@@ -1509,6 +1686,12 @@ export class SceneViewport {
     this.copperLayersTopDown = [];
     this.builtLayerOrderSig = '';
     this.textFilterSig = '';
+    this.overlaySig = '';
+    this.pcbAppearanceSig = '';
+    this.dimSig = '';
+    this.overlayLabelsSig = '';
+    this.trackLabelsSig = '';
+    this.lastTrackLabelInputs = '';
     this.trackLabelsRoot = null;
     this.pcbOverlayLabels = null;
     this.rulerPoints = [];
@@ -1783,8 +1966,6 @@ export class SceneViewport {
       t.position.set(tx.x, tx.y);
       texts.addChild(t);
     }
-
-    this.applySchematicOverlay();
   }
 
   private drawSchematicSymbol(
@@ -1942,7 +2123,6 @@ export class SceneViewport {
       ? scene.symbols.filter((sym) => sym.ref && sym.ref === state.selectedRef)
       : [];
     const hasComponentSelection = selectedSymbols.length > 0;
-    this.setDim(hasHighlight || hasComponentSelection);
 
     // Component focus (BOM/probe): redraw the selected symbol bright above the
     // dim veil so everything else is dimmed while the part stays readable.
@@ -2171,7 +2351,7 @@ export class SceneViewport {
       });
     }
     this.trackLabelsRoot = new Container();
-    this.baseRoot.addChild(this.trackLabelsRoot);
+    this.worldTrackLabels.addChild(this.trackLabelsRoot);
     this.applyPcbAppearance(scene, appearance, theme);
   }
 
@@ -2225,8 +2405,11 @@ export class SceneViewport {
     return this.layerOrderFor(tech, app?.activeSide ?? 'top');
   }
 
-  private applyPcbAppearance(scene: PcbScene, appearance: PcbAppearance, theme: CanvasPalette): void {
+  private applyPcbAppearance(scene: PcbScene, appearance: PcbAppearance, theme: CanvasPalette): boolean {
     this.pcbAppearance = appearance;
+    const baseSig = this.pcbAppearanceBaseSig(appearance);
+    if (baseSig === this.pcbAppearanceSig) return false;
+    this.pcbAppearanceSig = baseSig;
     const activeSide = appearance.activeSide;
     const layerSig = scene.layers
       .map((l) => l.technicalName + ':' + this.effectiveLayerOrder(l.technicalName, appearance))
@@ -2244,9 +2427,7 @@ export class SceneViewport {
         if (node) this.baseRoot.addChild(node.container);
       }
     }
-    if (this.trackLabelsRoot) this.baseRoot.addChild(this.trackLabelsRoot);
     const filterSig = JSON.stringify(appearance.filters);
-    const filtersChanged = filterSig !== this.textFilterSig;
     this.textFilterSig = filterSig;
 
     for (const layer of scene.layers) {
@@ -2267,7 +2448,7 @@ export class SceneViewport {
       node.pads.alpha = appearance.objectOpacity.pads;
       node.graphics.alpha = 1;
 
-      const filtersKey = filterSig;
+      const filterSig = this.textFilterSig;
       const geometryChanged =
         node.builtColor !== ls.color || node.builtZoneMode !== appearance.zoneMode;
       if (geometryChanged) {
@@ -2275,10 +2456,10 @@ export class SceneViewport {
         node.builtColor = ls.color;
         node.builtZoneMode = appearance.zoneMode;
       }
-      if (!node.builtTexts || node.builtFilters !== filtersKey || geometryChanged) {
+      if (!node.builtTexts || geometryChanged) {
         this.buildPcbLayerTexts(scene, layer.technicalName, ls, appearance, theme, node);
         node.builtTexts = true;
-        node.builtFilters = filtersKey;
+        node.builtFilters = filterSig;
       }
       // Apply text filters.
       node.textGroups.reference.visible = appearance.filters.references;
@@ -2287,8 +2468,7 @@ export class SceneViewport {
       node.textGroups.other.visible = true;
       node.textGroups.hidden.visible = appearance.filters.hiddenText;
     }
-    this.applyPcbOverlay();
-    this.scheduleTrackLabels(0);
+    return true;
   }
 
   private buildPcbLayerGeometry(
@@ -2487,13 +2667,6 @@ export class SceneViewport {
       }
     }
     const colorHex = ls.color;
-    const allow: Record<string, boolean> = {
-      reference: appearance.filters.references,
-      value: appearance.filters.values,
-      footprint: appearance.filters.footprintText,
-      other: true,
-      hidden: appearance.filters.hiddenText,
-    };
     for (const tx of scene.texts) {
       if (tx.layer !== tech || !tx.text) continue;
       let groupKey = 'other';
@@ -2501,7 +2674,6 @@ export class SceneViewport {
       else if (tx.isValue || tx.field === 'Value') groupKey = 'value';
       else if (tx.footprint) groupKey = 'footprint';
       if (tx.hidden) groupKey = 'hidden';
-      if (!allow[groupKey]) continue;
       const group: Container = node.textGroups[groupKey];
       const { ax, ay } = textAnchor(tx.justify || '');
       const text = makeText(tx.text, tx.fontSize || 0.8, colorHex, {
@@ -2554,7 +2726,6 @@ export class SceneViewport {
       : undefined;
     const selectedPads = state.selectedRef ? this.padsByFootprint.get(state.selectedRef) || [] : [];
     const hasComponentSelection = !!selectedFp || selectedPads.length > 0;
-    this.setDim(hasHighlight || hasComponentSelection);
     const visibleLayers = new Set<string>();
     for (const l of scene.layers) {
       const st = state.pcbAppearance?.layerStates[l.technicalName];
@@ -2823,15 +2994,52 @@ export class SceneViewport {
     }
   }
 
-  private applyStateToScene(state: ViewportState): void {
+  private applyStateToScene(state: ViewportState, forceOverlay = false): void {
     if (!this.scene) return;
+    let baseDirty = false;
+    let overlayDirty = false;
     if (this.scene.kind === 'schematic') {
-      // Some cached label positions were for old scene; rebuild overlay only.
-      this.applySchematicOverlay();
+      const scene = this.scene;
+      const hasHighlight = state.highlighted.some((h) => h.schId != null);
+      const hasComponentSelection =
+        !!state.selectedRef && scene.symbols.some((sym) => sym.ref && sym.ref === state.selectedRef);
+      if (this.setDim(hasHighlight || hasComponentSelection)) overlayDirty = true;
+      const sig = this.overlaySignature(state);
+      if (forceOverlay || sig !== this.overlaySig) {
+        this.overlaySig = sig;
+        this.applySchematicOverlay();
+        overlayDirty = true;
+      }
     } else {
-      const theme = state.theme;
-      this.applyPcbAppearance(this.scene, state.pcbAppearance!, theme);
+      const scene = this.scene;
+      const appearance = state.pcbAppearance;
+      if (!appearance) return;
+      if (this.applyPcbAppearance(scene, appearance, state.theme)) baseDirty = true;
+      const hasHighlight = state.highlighted.some((h) => h.pcbId != null);
+      const hasComponentSelection =
+        !!state.selectedRef &&
+        (scene.footprints.some((f) => f.ref === state.selectedRef) ||
+          (this.padsByFootprint.get(state.selectedRef)?.length ?? 0) > 0);
+      if (this.setDim(hasHighlight || hasComponentSelection)) overlayDirty = true;
+      const sig = this.overlaySignature(state);
+      if (forceOverlay || sig !== this.overlaySig) {
+        this.overlaySig = sig;
+        this.applyPcbOverlay();
+        overlayDirty = true;
+      }
+      const highlightIds = state.highlighted
+        .map((h) => h.pcbId)
+        .filter((id): id is number => id != null)
+        .sort((a, b) => a - b)
+        .join(',');
+      const labelInputs = `${scene.revision}|${state.resolvedTheme}|${this.pcbAppearanceSig}|${highlightIds}`;
+      if (labelInputs !== this.lastTrackLabelInputs) {
+        this.lastTrackLabelInputs = labelInputs;
+        this.scheduleTrackLabels(0);
+      }
     }
+    if (baseDirty) this.requestBaseRender();
+    if (overlayDirty) this.requestOverlayRender();
   }
 
   // --- hit testing ----------------------------------------------------

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { app } from '../lib/state.svelte';
   import { paletteFor } from '../lib/theme';
   import { SceneViewport, type PaneKind, type ViewportState } from '../lib/render/SceneViewport';
@@ -20,6 +20,7 @@
   const unavailable = $derived(kind === 'schematic' ? !app.project?.rootSch : !app.project?.board);
 
   function currentState(): ViewportState {
+    const appearance = kind === 'pcb' ? app.pcbAppearance : null;
     return {
       theme: paletteFor(app.resolvedTheme),
       resolvedTheme: app.resolvedTheme,
@@ -28,7 +29,15 @@
       dimStrength: app.dimStrength,
       rulerActive: app.rulerMode,
       units: app.units,
-      pcbAppearance: kind === 'pcb' ? JSON.parse(JSON.stringify(app.pcbAppearance)) : undefined,
+      pcbAppearance: appearance
+        ? {
+            ...appearance,
+            layerStates: { ...appearance.layerStates },
+            objectOpacity: { ...appearance.objectOpacity },
+            filters: { ...appearance.filters },
+            collapsedGroups: { ...appearance.collapsedGroups },
+          }
+        : undefined,
     };
   }
 
@@ -41,11 +50,13 @@
   });
 
   $effect(() => {
+    // Only react to scene changes; read state untracked so selection/highlight
+    // changes never rebuild the static base scene.
     const s = scene;
-    if (initialized && viewport) {
-      viewport.applyState(currentState());
-      viewport.setScene(s);
-    }
+    if (!initialized || !viewport) return;
+    untrack(() => {
+      viewport?.setScene(s, currentState());
+    });
   });
 
   $effect(() => {
