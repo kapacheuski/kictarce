@@ -30,7 +30,7 @@ from .auth import (
 )
 from .config import Settings, load_settings, resolve_auth_db, resolve_sync_db
 from .events import EventHub, watch_projects
-from .github_sync import GitHubSyncService, SyncStore
+from .github_sync import GitHubApiError, GitHubSyncService, SyncStore
 from .projects_io import (
     MAX_UPLOAD_BYTES,
     ImportConflictError,
@@ -611,6 +611,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if service is None:
             return error_response(400, "github_unavailable", "Internal projects folder is not configured")
         return await asyncio.to_thread(service.test_connection)
+
+    @app.get("/api/github/available-repos")
+    async def github_available_repos(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        try:
+            repos = await asyncio.to_thread(service.list_available_repos)
+        except ValueError as exc:
+            return error_response(400, "github_not_configured", str(exc))
+        except RuntimeError as exc:
+            return error_response(400, "github_not_configured", str(exc))
+        except GitHubApiError as exc:
+            return error_response(502, "github_api_error", exc.message)
+        return {"repos": repos, "total": len(repos)}
 
     @app.post("/api/github/sync")
     async def github_sync_all(request: Request):

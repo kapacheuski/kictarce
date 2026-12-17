@@ -45,6 +45,30 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def github_full_name(url: str) -> str | None:
+    """Extract 'owner/repo' from a github.com repository URL."""
+    value = (url or "").strip()
+    if not value:
+        return None
+    if value.startswith("git@github.com:"):
+        path = value[len("git@github.com:") :]
+    else:
+        try:
+            parsed = urlparse(value)
+        except Exception:
+            return None
+        if (parsed.hostname or "").lower() != "github.com" and not (parsed.hostname or "").lower().endswith(".github.com"):
+            return None
+        path = parsed.path
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    parts = [p for p in path.split("/") if p]
+    if len(parts) < 2:
+        return None
+    return f"{parts[0]}/{parts[1]}".lower()
+
+
 def is_github_url(url: str) -> bool:
     value = (url or "").strip()
     if value.startswith("git@github.com:") or value.startswith("ssh://git@github.com/"):
@@ -648,6 +672,85 @@ class GitHubSyncService:
         if not token:
             return None
         return git_auth_env(token)
+
+    def list_available_repos(self) -> list[dict[str, Any]]:
+        """List repositories accessible to the configured GitHub App/token."""
+        token, source = self.get_token_with_source()
+        if not token:
+            raise RuntimeError(
+                self._app_error or "No GitHub token or GitHub App configured."
+            )
+
+        items: list[dict[str, Any]] = []
+        page = 1
+        while page <= 10:
+            if source == "app":
+                _, _, data = _api_request(
+                    "GET",
+                    f"/installation/repositories?per_page=100&page={page}",
+                    token,
+                )
+                batch = data.get("repositories", []) if isinstance(data, dict) else []
+                total = int(data.get("total_count", 0)) if isinstance(data, dict) else 0
+                if not isinstance(batch, list):
+                    batch = []
+                items.extend(x for x in batch if isinstance(x, dict))
+                if len(batch) < 100 or (total and len(items) >= total):
+                    break
+            else:
+                _, _, data = _api_request(
+                    "GET",
+                    f"/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member",
+                    token,
+                )
+                batch = data if isinstance(data, list) else []
+                items.extend(x for x in batch if isinstance(x, dict))
+                if len(batch) < 100:
+                    break
+            page += 1
+
+        tracked_by_name: dict[str, str] = {}
+        for repo in self.store.list_repos():
+            name = github_full_name(repo.get("url", ""))
+            if name:
+                tracked_by_name[name] = repo["folder"]
+
+        result: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in items:
+            full_name = str(item.get("full_name") or "").strip()
+            if not full_name:
+                owner_obj = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+                owner = str(owner_obj.get("login") or "")
+                name_only = str(item.get("name") or "")
+                if owner and name_only:
+                    full_name = f"{owner}/{name_only}"
+            if not full_name or full_name.lower() in seen:
+                continue
+            seen.add(full_name.lower())
+            owner_obj = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+            owner = str(owner_obj.get("login") or full_name.split("/")[0])
+            name_only = str(item.get("name") or full_name.split("/")[-1])
+            clone_url = str(item.get("clone_url") or f"https://github.com/{full_name}.git")
+            tracked_folder = tracked_by_name.get(full_name.lower())
+            result.append(
+                {
+                    "fullName": full_name,
+                    "name": name_only,
+                    "owner": owner,
+                    "private": bool(item.get("private")),
+                    "defaultBranch": item.get("default_branch") or None,
+                    "cloneUrl": clone_url,
+                    "sshUrl": item.get("ssh_url") or None,
+                    "htmlUrl": item.get("html_url") or f"https://github.com/{full_name}",
+                    "updatedAt": item.get("updated_at") or item.get("pushed_at") or None,
+                    "archived": bool(item.get("archived")),
+                    "tracked": tracked_folder is not None,
+                    "trackedFolder": tracked_folder,
+                }
+            )
+        result.sort(key=lambda r: (r["tracked"], r["fullName"].lower()))
+        return result
 
     def test_connection(self) -> dict[str, Any]:
         info = self.auth_info()

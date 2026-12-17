@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from '../lib/state.svelte';
+  import { importGitProject } from '../lib/api';
   import {
     clearGitHubApp,
     clearGitHubToken,
+    fetchAvailableGitHubRepos,
     fetchGitHubStatus,
     setGitHubApp,
     setGitHubRepoAutoSync,
@@ -12,7 +14,12 @@
     syncGitHubRepo,
     testGitHubConnection,
   } from '../lib/githubApi';
-  import type { GitHubRepo, GitHubStatus, GitHubTestResult } from '../lib/types';
+  import type {
+    GitHubAvailableRepo,
+    GitHubRepo,
+    GitHubStatus,
+    GitHubTestResult,
+  } from '../lib/types';
   import Icon from './Icon.svelte';
 
   let status = $state<GitHubStatus | null>(null);
@@ -32,6 +39,20 @@
   let syncingAll = $state(false);
   let syncingFolder = $state<string | null>(null);
   let autoBusyFolder = $state<string | null>(null);
+  let available = $state<GitHubAvailableRepo[]>([]);
+  let availableLoading = $state(false);
+  let availableLoaded = $state(false);
+  let availableError = $state('');
+  let availableFilter = $state('');
+  let addBusyName = $state<string | null>(null);
+
+  const filteredAvailable = $derived.by(() => {
+    const q = availableFilter.trim().toLowerCase();
+    if (!q) return available;
+    return available.filter((r) =>
+      `${r.fullName} ${r.defaultBranch || ''} ${r.private ? 'private' : 'public'}`.toLowerCase().includes(q),
+    );
+  });
 
   async function load(silent = false) {
     if (!silent) loading = true;
@@ -51,10 +72,50 @@
   }
 
   onMount(() => {
-    void load();
+    void (async () => {
+      await load();
+      if (status?.auth.configured) await loadAvailable();
+    })();
     const timer = window.setInterval(() => void load(true), 15000);
     return () => window.clearInterval(timer);
   });
+
+  async function loadAvailable() {
+    if (availableLoading) return;
+    availableLoading = true;
+    availableError = '';
+    try {
+      available = await fetchAvailableGitHubRepos();
+      availableLoaded = true;
+    } catch (err) {
+      availableError = (err as Error).message;
+    } finally {
+      availableLoading = false;
+    }
+  }
+
+  async function addRepository(repo: GitHubAvailableRepo) {
+    if (addBusyName) return;
+    addBusyName = repo.fullName;
+    error = '';
+    notice = '';
+    try {
+      const result = await importGitProject({
+        url: repo.cloneUrl,
+        branch: repo.defaultBranch || undefined,
+        folder: repo.name,
+      });
+      await app.refreshProjects();
+      notice = `Added ${repo.fullName}${result.projects.length ? ` (${result.projects.join(', ')})` : ''}.`;
+      app.showToast(`GitHub project added: ${repo.fullName}`, 'info');
+      await load(true);
+      await loadAvailable();
+    } catch (err) {
+      error = (err as Error).message;
+    } finally {
+      addBusyName = null;
+    }
+  }
 
   function close() {
     app.closeGithubDialog();
@@ -130,6 +191,7 @@
       appIdInput = status.auth.appId || appId;
       appInstallInput = status.auth.appInstallationId || '';
       notice = 'GitHub App credentials saved securely in /data/github-app.pem (mode 0600).';
+      availableLoaded = false;
       await testConnection();
     } catch (err) {
       error = (err as Error).message;
@@ -151,6 +213,9 @@
       appInstallInput = status.auth.appInstallationId || '';
       keyFile = null;
       if (keyInput) keyInput.value = '';
+      available = [];
+      availableLoaded = false;
+      availableError = '';
       notice = 'Stored GitHub App credentials removed.';
     } catch (err) {
       error = (err as Error).message;
@@ -174,6 +239,7 @@
     try {
       status = await setGitHubToken(value);
       tokenInput = '';
+      availableLoaded = false;
       notice = 'GitHub token saved. Use "Test connection" to verify it.';
     } catch (err) {
       error = (err as Error).message;
@@ -190,6 +256,9 @@
     testResult = null;
     try {
       status = await clearGitHubToken();
+      available = [];
+      availableLoaded = false;
+      availableError = '';
       notice = 'Stored GitHub token removed.';
     } catch (err) {
       error = (err as Error).message;
@@ -586,6 +655,110 @@
             </div>
           {/if}
         </section>
+
+        {#if status?.auth.configured}
+          <section class="gh-section">
+            <div class="gh-section-head">
+              <div>
+                <h3>Available repositories</h3>
+                <p>
+                  Repositories accessible to your GitHub App / token. Add one to clone it into the internal folder and
+                  enable auto-sync.
+                </p>
+              </div>
+              <div class="gh-section-actions">
+                <button class="mini-btn" onclick={() => void loadAvailable()} disabled={availableLoading}>
+                  {#if availableLoading}
+                    <span class="spinner small"></span> Loading…
+                  {:else}
+                    <Icon name="refresh" size={12} /> Refresh
+                  {/if}
+                </button>
+              </div>
+            </div>
+
+            {#if availableLoaded && available.length}
+              <div class="gh-avail-toolbar">
+                <div class="gh-avail-search">
+                  <Icon name="search" size={12} />
+                  <input
+                    bind:value={availableFilter}
+                    placeholder="Filter repositories by name or branch…"
+                    aria-label="Filter available repositories"
+                  />
+                </div>
+                <span class="gh-avail-count">
+                  {filteredAvailable.length} / {available.length}
+                </span>
+              </div>
+            {/if}
+
+            {#if availableLoading && !availableLoaded}
+              <div class="gh-empty"><span class="spinner small"></span> Loading repositories from GitHub…</div>
+            {:else if availableError}
+              <div class="gh-callout error">
+                <Icon name="warning" size={13} />
+                <div>
+                  <strong>Could not load repositories</strong>
+                  <span>{availableError}</span>
+                </div>
+              </div>
+            {:else if availableLoaded && !available.length}
+              <div class="gh-empty repos">
+                <Icon name="github" size={18} />
+                <strong>No accessible repositories</strong>
+                <span>
+                  Make sure the GitHub App is installed on the repository or the token can access it.
+                </span>
+              </div>
+            {:else if availableLoaded && !filteredAvailable.length}
+              <div class="gh-empty">No repositories match your filter.</div>
+            {:else if availableLoaded}
+              <div class="gh-repo-list">
+                {#each filteredAvailable as repo (repo.fullName)}
+                  <div class="gh-repo">
+                    <div class="gh-repo-main">
+                      <span class="gh-avail-icon"><Icon name={repo.private ? 'lock' : 'github'} size={14} /></span>
+                      <div class="gh-repo-info">
+                        <div class="gh-repo-title">
+                          <strong>{repo.fullName}</strong>
+                          <span class="gh-chip">{repo.private ? 'private' : 'public'}</span>
+                          {#if repo.archived}<span class="gh-chip error">archived</span>{/if}
+                          {#if repo.defaultBranch}<span class="gh-chip mono">{repo.defaultBranch}</span>{/if}
+                          {#if repo.tracked}<span class="gh-chip ok">tracked: {repo.trackedFolder}</span>{/if}
+                        </div>
+                        <div class="gh-repo-url" title={repo.cloneUrl}>{repo.cloneUrl}</div>
+                        <div class="gh-repo-meta">
+                          {#if repo.updatedAt}<span>updated {formatTime(repo.updatedAt)}</span>{/if}
+                          {#if repo.tracked && repo.trackedFolder}<span>internal folder {repo.trackedFolder}</span>{/if}
+                        </div>
+                      </div>
+                      <div class="gh-repo-actions">
+                        {#if repo.tracked}
+                          <button class="mini-btn" disabled><Icon name="check" size={12} /> Added</button>
+                        {:else}
+                          <button
+                            class="mini-btn active"
+                            onclick={() => void addRepository(repo)}
+                            disabled={addBusyName !== null}
+                          >
+                            {#if addBusyName === repo.fullName}
+                              <span class="spinner small"></span> Adding…
+                            {:else}
+                              <Icon name="plus" size={12} /> Add
+                            {/if}
+                          </button>
+                        {/if}
+                      </div>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {:else}
+              <div class="gh-empty">Click Refresh to load repositories from GitHub.</div>
+            {/if}
+          </section>
+        {/if}
       {/if}
 
       {#if error}
@@ -969,6 +1142,62 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .gh-avail-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .gh-avail-search {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+  }
+  .gh-avail-search:focus-within {
+    border-color: var(--accent-border);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .gh-avail-search input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    font-size: 11px;
+  }
+  .gh-avail-search input:focus {
+    box-shadow: none;
+  }
+  .gh-avail-count {
+    flex: 0 0 auto;
+    font-size: 9.5px;
+    color: var(--text-muted);
+    font-family: var(--mono);
+  }
+  .gh-avail-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    flex: 0 0 auto;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .gh-chip.ok {
+    color: var(--green);
+    border-color: rgba(69, 212, 131, 0.35);
+    background: rgba(69, 212, 131, 0.08);
   }
   .gh-repo {
     border: 1px solid var(--border);

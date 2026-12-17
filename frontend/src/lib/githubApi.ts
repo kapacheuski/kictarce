@@ -1,5 +1,10 @@
 import { AUTH_REQUIRED_EVENT } from './authApi';
-import type { GitHubStatus, GitHubSyncResult, GitHubTestResult } from './types';
+import type {
+  GitHubAvailableRepo,
+  GitHubStatus,
+  GitHubSyncResult,
+  GitHubTestResult,
+} from './types';
 
 async function parse<T>(res: Response): Promise<T> {
   let data: unknown = null;
@@ -79,6 +84,15 @@ export async function clearGitHubApp(): Promise<GitHubStatus> {
   });
   const data = await parse<{ ok: boolean; status: GitHubStatus }>(res);
   return data.status;
+}
+
+export async function fetchAvailableGitHubRepos(signal?: AbortSignal): Promise<GitHubAvailableRepo[]> {
+  const res = await fetch('/api/github/available-repos', {
+    signal,
+    headers: { Accept: 'application/json' },
+  });
+  const data = await parse<{ repos: GitHubAvailableRepo[]; total: number }>(res);
+  return data.repos || [];
 }
 
 export async function testGitHubConnection(): Promise<GitHubTestResult> {

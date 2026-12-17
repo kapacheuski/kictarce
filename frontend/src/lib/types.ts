@@ -93,6 +93,21 @@ export interface GitHubStatus {
   repos: GitHubRepo[];
 }
 
+export interface GitHubAvailableRepo {
+  fullName: string;
+  name: string;
+  owner: string;
+  private: boolean;
+  defaultBranch: string | null;
+  cloneUrl: string;
+  sshUrl?: string | null;
+  htmlUrl: string;
+  updatedAt: string | null;
+  archived: boolean;
+  tracked: boolean;
+  trackedFolder: string | null;
+}
+
 export interface GitHubTestResult {
   ok: boolean;
   mode?: string;

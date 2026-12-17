@@ -176,7 +176,10 @@ Connection options (configured as admin):
 
 The GitHub dialog shows tracked repositories, last commit, last check/update
 time, errors, an **Auto** toggle per repository, **Sync now**, **Sync all**, and
-**Test connection**. The background poller runs even when `VIEWER_WATCH=0`;
+**Test connection**. It also has an **Available repositories** browser: it lists
+repos accessible to the configured GitHub App installation or personal token,
+lets you filter them, and adds an accessible repo in one click (cloning it and
+enabling auto-sync). The background poller runs even when `VIEWER_WATCH=0`;
 set `KICTARCE_GITHUB_POLL_INTERVAL=0` to disable automatic polling and sync
 manually only.
 

@@ -301,6 +301,74 @@ def test_store_and_remove_github_app_private_key(tmp_path):
         assert not key_path.exists()
 
 
+def test_available_repositories_listing(tmp_path, monkeypatch):
+    if not shutil.which("git"):
+        pytest.skip("git not installed")
+    work, bare = make_repo(tmp_path)
+    with make_client(tmp_path) as client:
+        not_configured = client.get("/api/github/available-repos")
+        assert not_configured.status_code == 400
+        assert not_configured.json()["error"]["code"] == "github_not_configured"
+
+        assert client.post("/api/github/token", json={"token": "ghp_testtoken1234567890"}).status_code == 200
+
+        calls = []
+
+        def fake_api(method, path, token, body=None):
+            calls.append((method, path, token))
+            if path.startswith("/user/repos"):
+                if "page=1" in path:
+                    return 200, {}, [
+                        {
+                            "full_name": "acme/board",
+                            "name": "board",
+                            "owner": {"login": "acme"},
+                            "private": True,
+                            "default_branch": "main",
+                            "clone_url": "https://github.com/acme/board.git",
+                            "html_url": "https://github.com/acme/board",
+                            "updated_at": "2026-01-01T00:00:00Z",
+                        },
+                        {
+                            "full_name": "other/demo",
+                            "name": "demo",
+                            "owner": {"login": "other"},
+                            "private": False,
+                            "default_branch": "master",
+                            "clone_url": "https://github.com/other/demo.git",
+                            "html_url": "https://github.com/other/demo",
+                        },
+                    ]
+                return 200, {}, []
+            return 200, {}, {}
+
+        monkeypatch.setattr("app.github_sync._api_request", fake_api)
+        resp = client.get("/api/github/available-repos")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["total"] == 2
+        names = {r["fullName"]: r for r in data["repos"]}
+        assert set(names) == {"acme/board", "other/demo"}
+        assert names["acme/board"]["private"] is True
+        assert names["acme/board"]["defaultBranch"] == "main"
+        assert names["acme/board"]["cloneUrl"] == "https://github.com/acme/board.git"
+        assert names["acme/board"]["tracked"] is False
+        assert names["other/demo"]["private"] is False
+        assert all(call[2] == "ghp_testtoken1234567890" for call in calls)
+
+        # GitHub API failures are surfaced with a useful error code.
+        def failing_api(method, path, token, body=None):
+            raise __import__("app.github_sync", fromlist=["GitHubApiError"]).GitHubApiError(
+                403, "Resource not accessible by personal access token"
+            )
+
+        monkeypatch.setattr("app.github_sync._api_request", failing_api)
+        failed = client.get("/api/github/available-repos")
+        assert failed.status_code == 502
+        assert failed.json()["error"]["code"] == "github_api_error"
+        assert "not accessible" in failed.json()["error"]["message"]
+
+
 def test_github_app_jwt_builder():
     cryptography = pytest.importorskip("cryptography")
     from cryptography.hazmat.primitives import hashes, serialization
