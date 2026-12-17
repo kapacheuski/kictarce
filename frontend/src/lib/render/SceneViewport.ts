@@ -111,6 +111,49 @@ function isMirroredJustify(justify: string): boolean {
   return /\bmirror\b/i.test(justify || '');
 }
 
+/**
+ * KiCad-style port outline for input/output/bidirectional/tri-state labels and
+ * sheet pins. Returns null for passive/unknown shapes (drawn as plain rounded
+ * boxes). `anchorSide` is the box edge where the wire connects.
+ */
+function portShapePoints(
+  kind: string,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  anchorSide: 'left' | 'right' | 'center',
+): number[][] | null {
+  const k = (kind || '').toLowerCase().replace('-', '_');
+  const isInput = k === 'input' || k === 'input_pin';
+  const isOutput = k === 'output' || k === 'output_pin';
+  const isBidi = k === 'bidirectional' || k === 'tri_state' || k === 'tristate';
+  if (!isInput && !isOutput && !isBidi) return null;
+  const pointLeft =
+    isBidi ||
+    (anchorSide === 'center' && isInput) ||
+    (anchorSide === 'left' && isInput) ||
+    (anchorSide === 'right' && isOutput);
+  const pointRight =
+    isBidi ||
+    (anchorSide === 'center' && isOutput) ||
+    (anchorSide === 'right' && isInput) ||
+    (anchorSide === 'left' && isOutput);
+  if (!pointLeft && !pointRight) return null;
+  const depth = Math.max(0.28, Math.min(h * 0.55, w * 0.22));
+  const x1 = x0 + w;
+  const y1 = y0 + h;
+  const cy = y0 + h / 2;
+  const tl = pointLeft ? x0 + depth : x0;
+  const tr = pointRight ? x1 - depth : x1;
+  const pts: number[][] = [];
+  if (pointLeft) pts.push([x0, cy]);
+  pts.push([tl, y0], [tr, y0]);
+  if (pointRight) pts.push([x1, cy]);
+  pts.push([tr, y1], [tl, y1]);
+  return pts;
+}
+
 function makeText(
   text: string,
   sizeMm: number,
@@ -1479,17 +1522,42 @@ export class SceneViewport {
       fileText.position.set(sheet.x + 1.3, sheet.y + 4.6);
       texts.addChild(fileText);
       for (const pin of sheet.pins) {
-        content.circle(pin.x, pin.y, 0.38).fill({ color: stroke });
-        content.circle(pin.x, pin.y, 0.38).stroke({ width: 0.12, color: hexToNum(theme.paper), alpha: 0.8 });
-        const onRight = pin.x >= sheet.x + sheet.w / 2;
-        const pinText = makeText(pin.name, 1.05, theme.sheetText, {
-          ax: onRight ? 1 : 0,
+        const fontSize = 1.0;
+        const pinText = makeText(pin.name, fontSize, theme.sheetText, {
+          ax: 0.5,
           ay: 0.5,
           font: FONT_MONO,
           weight: '500',
         });
-        pinText.position.set(pin.x + (onRight ? -1.1 : 1.1), pin.y);
-        texts.addChild(pinText);
+        const onRight = Math.abs(pin.x - (sheet.x + sheet.w)) <= Math.abs(pin.x - sheet.x);
+        const nearHorizontalEdge =
+          Math.min(Math.abs(pin.x - sheet.x), Math.abs(pin.x - (sheet.x + sheet.w))) <= Math.min(2.5, sheet.w * 0.4);
+        if (nearHorizontalEdge) {
+          const padX = Math.max(0.32, fontSize * 0.4);
+          const padY = Math.max(0.16, fontSize * 0.18);
+          const pw = Math.max(0.9, pinText.width) + padX * 2;
+          const ph = Math.max(1.0, pinText.height) + padY * 2;
+          const x0 = onRight ? pin.x - pw : pin.x;
+          const y0 = pin.y - ph / 2;
+          const pts = portShapePoints(pin.kind, x0, y0, pw, ph, onRight ? 'right' : 'left');
+          const fillColor = mixColor(theme.sheetFill, theme.sheet, 0.16);
+          if (pts) {
+            const flat = pts.flatMap((p) => [p[0], p[1]]);
+            content.poly(flat, true).fill({ color: fillColor, alpha: 1 });
+            content.poly(flat, true).stroke({ width: 0.14, color: stroke, alpha: 0.95, join: 'round' });
+          } else {
+            content.roundRect(x0, y0, pw, ph, 0.4).fill({ color: fillColor, alpha: 1 });
+            content.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: 0.14, color: stroke, alpha: 0.95 });
+          }
+          pinText.position.set(x0 + pw / 2, y0 + ph / 2);
+          texts.addChild(pinText);
+        } else {
+          // Fallback for pins placed on top/bottom edges.
+          content.circle(pin.x, pin.y, 0.38).fill({ color: stroke });
+          content.circle(pin.x, pin.y, 0.38).stroke({ width: 0.12, color: hexToNum(theme.paper), alpha: 0.8 });
+          pinText.position.set(pin.x, pin.y + (pin.y >= sheet.y + sheet.h / 2 ? -1.05 : 1.05));
+          texts.addChild(pinText);
+        }
       }
     }
 
@@ -1533,15 +1601,17 @@ export class SceneViewport {
         t.position.set(x0 + pw / 2, y0 + ph / 2);
         // Subtle opaque tint (not a saturated fill): keeps the label text high
         // contrast on both dark and light schematic paper.
-        bg.roundRect(x0, y0, pw, ph, 0.4).fill({
-          color: mixColor(theme.paper, color, isGlobal ? 0.1 : 0.08),
-          alpha: 1,
-        });
-        bg.roundRect(x0, y0, pw, ph, 0.4).stroke({
-          width: 0.16,
-          color: hexToNum(color),
-          alpha: 0.9,
-        });
+        const fillColor = mixColor(theme.paper, color, isGlobal ? 0.1 : 0.08);
+        const anchorSide = ax === 1 ? 'right' : ax === 0 ? 'left' : 'center';
+        const portPts = portShapePoints(label.shape, x0, y0, pw, ph, anchorSide);
+        if (portPts) {
+          const flat = portPts.flatMap((p) => [p[0], p[1]]);
+          bg.poly(flat, true).fill({ color: fillColor, alpha: 1 });
+          bg.poly(flat, true).stroke({ width: 0.16, color: hexToNum(color), alpha: 0.9, join: 'round' });
+        } else {
+          bg.roundRect(x0, y0, pw, ph, 0.4).fill({ color: fillColor, alpha: 1 });
+          bg.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: 0.16, color: hexToNum(color), alpha: 0.9 });
+        }
         labelContainer.addChild(bg);
         this.labelHitBoxes.push({
           label,
@@ -1663,8 +1733,15 @@ export class SceneViewport {
           texts.addChild(nt);
         }
         if (pin.showNumber && pin.number) {
-          const mx = (pin.x + pin.ex) / 2 - uy * 0.35;
-          const my = (pin.y + pin.ey) / 2 + ux * 0.35;
+          const midX = (pin.x + pin.ex) / 2;
+          const midY = (pin.y + pin.ey) / 2;
+          const numGap = 0.58;
+          const isHorizontal = Math.abs(ux) >= Math.abs(uy);
+          // Keep horizontal pin numbers above the pin on both sides, and
+          // vertical pin numbers beside the pin, with a clear gap so they do
+          // not touch the pin line or overlap the body edge.
+          const mx = isHorizontal ? midX : midX - numGap;
+          const my = isHorizontal ? midY - numGap : midY;
           const num = makeText(pin.number, 0.72, theme.pinText, { font: FONT_MONO, weight: '400', ax: 0.5, ay: 0.5 });
           num.position.set(mx, my);
           texts.addChild(num);
@@ -1800,8 +1877,17 @@ export class SceneViewport {
         const y0 = ay === 1 ? -ph : ay === 0 ? 0 : -ph / 2;
         if (isPort) t.position.set(x0 + pw / 2, y0 + ph / 2);
         const bg = new Graphics();
-        bg.roundRect(x0, y0, pw, ph, 0.4).fill({ color: mixColor(theme.paper, colorHex, 0.24), alpha: 1 });
-        bg.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: 0.045, color, alpha: 1 });
+        const fillColor = mixColor(theme.paper, colorHex, 0.24);
+        const anchorSide = ax === 1 ? 'right' : ax === 0 ? 'left' : 'center';
+        const portPts = isPort ? portShapePoints(label.shape, x0, y0, pw, ph, anchorSide) : null;
+        if (portPts) {
+          const flat = portPts.flatMap((p) => [p[0], p[1]]);
+          bg.poly(flat, true).fill({ color: fillColor, alpha: 1 });
+          bg.poly(flat, true).stroke({ width: 0.045, color, alpha: 1, join: 'round' });
+        } else {
+          bg.roundRect(x0, y0, pw, ph, 0.4).fill({ color: fillColor, alpha: 1 });
+          bg.roundRect(x0, y0, pw, ph, 0.4).stroke({ width: 0.045, color, alpha: 1 });
+        }
         c.addChild(bg);
         c.addChild(t);
         overlayTexts.addChild(c);
