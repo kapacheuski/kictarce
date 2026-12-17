@@ -1533,7 +1533,7 @@ export class SceneViewport {
         const nearHorizontalEdge =
           Math.min(Math.abs(pin.x - sheet.x), Math.abs(pin.x - (sheet.x + sheet.w))) <= Math.min(2.5, sheet.w * 0.4);
         if (nearHorizontalEdge) {
-          const padX = Math.max(0.32, fontSize * 0.4);
+          const padX = Math.max(0.56, fontSize * 0.64);
           const padY = Math.max(0.16, fontSize * 0.18);
           const pw = Math.max(0.9, pinText.width) + padX * 2;
           const ph = Math.max(1.0, pinText.height) + padY * 2;
@@ -1590,8 +1590,9 @@ export class SceneViewport {
       if (isGlobal || isHier) {
         // Ports (global/hierarchical labels): symmetric horizontal and vertical
         // padding around the text, with text centred inside the port shape so
-        // the first character never touches the left edge.
-        const padX = Math.max(0.45, fontSize * 0.55);
+        // letters clear the pointed ends and the first character never touches
+        // the left edge.
+        const padX = Math.max(0.72, fontSize * 0.86);
         const padY = Math.max(0.22, fontSize * 0.26);
         const pw = Math.max(1.0, t.width) + padX * 2;
         const ph = Math.max(1.0, t.height) + padY * 2;
@@ -1867,7 +1868,7 @@ export class SceneViewport {
         let pw = Math.max(1.0, t.width) + 0.9;
         let ph = Math.max(1.0, t.height) + 0.45;
         if (isPort) {
-          const padX = Math.max(0.45, fontSize * 0.55);
+          const padX = Math.max(0.72, fontSize * 0.86);
           const padY = Math.max(0.22, fontSize * 0.26);
           pw = Math.max(1.0, t.width) + padX * 2;
           ph = Math.max(1.0, t.height) + padY * 2;
