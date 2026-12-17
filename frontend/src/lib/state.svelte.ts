@@ -92,6 +92,7 @@ export class AppState {
   projectId = $state('');
   starredProjects = $state<string[]>([]);
   projectBrowserOpen = $state(false);
+  importDialogOpen = $state(false);
   showMismatchReport = $state(false);
   project = $state.raw<ProjectDetail | null>(null);
   schScene = $state.raw<SchematicScene | null>(null);
@@ -274,6 +275,15 @@ export class AppState {
 
   closeProjectBrowser(): void {
     this.projectBrowserOpen = false;
+  }
+
+  openImportDialog(): void {
+    this.projectBrowserOpen = false;
+    this.importDialogOpen = true;
+  }
+
+  closeImportDialog(): void {
+    this.importDialogOpen = false;
   }
 
   openMismatchReport(): void {

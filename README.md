@@ -260,9 +260,10 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
 ```
 
 Open <http://SERVER:8091/>. The projects directory is mounted read-only at
-`/projects`; live filesystem updates work through the bind mount. A named
-volume (`kictarce-data`) is mounted at `/data` for future persistent server
-state such as authentication data.
+`/projects`; live filesystem updates work through the bind mount. Git clones
+and ZIP uploads added from the viewer are stored in the internal folder
+`/data/projects` (persisted in the `kictarce-data` volume), separate from the
+read-only bind mount. The runtime image includes `git` for Git imports.
 
 Useful commands:
 

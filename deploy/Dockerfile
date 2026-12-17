@@ -12,13 +12,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     VIEWER_ROOTS=/projects \
+    KICTARCE_INTERNAL_DIR=/data/projects \
     VIEWER_HOST=0.0.0.0 \
     VIEWER_PORT=8000
 WORKDIR /app
 
-RUN groupadd --gid 10001 kictarce \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 kictarce \
     && useradd --uid 10001 --gid kictarce --no-create-home --home-dir /app --shell /usr/sbin/nologin kictarce \
-    && mkdir -p /app/backend /data \
+    && mkdir -p /app/backend /data/projects \
     && chown -R kictarce:kictarce /app /data
 
 COPY --chown=kictarce:kictarce backend/requirements.txt /app/backend/requirements.txt

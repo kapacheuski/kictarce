@@ -38,6 +38,18 @@ export interface ProjectListResponse {
   projects: ProjectDetail[];
 }
 
+export interface ImportInfo {
+  internalDir: string | null;
+  gitAvailable: boolean;
+  maxUploadBytes: number;
+}
+
+export interface ImportResult {
+  ok: boolean;
+  folder: string;
+  projects: string[];
+}
+
 export interface NetInfo {
   id: number;
   name: string;

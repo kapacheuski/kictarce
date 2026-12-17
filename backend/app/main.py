@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,13 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import Settings, load_settings
 from .events import EventHub, watch_projects
+from .projects_io import (
+    MAX_UPLOAD_BYTES,
+    ImportConflictError,
+    ImportValidationError,
+    import_git_project,
+    import_uploaded_zip,
+)
 from .service import ProjectManager
 from kicad.library import (
     get_footprint_preview,
@@ -37,7 +46,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        manager = ProjectManager(settings.roots)
+        roots = list(settings.roots)
+        if settings.internal_dir is not None:
+            try:
+                settings.internal_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logger.warning("Could not create internal projects directory %s: %s", settings.internal_dir, exc)
+            if settings.internal_dir not in roots:
+                roots.append(settings.internal_dir)
+        manager = ProjectManager(roots)
         hub = EventHub()
         app.state.manager = manager
         app.state.hub = hub
@@ -92,6 +109,103 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.exception("Failed listing projects")
             return error_response(500, "scan_failed", str(exc))
         return {"projects": items}
+
+    def _internal_projects_dir(request: Request) -> Path | None:
+        settings = request.app.state.settings
+        return getattr(settings, "internal_dir", None)
+
+    @app.get("/api/projects/import/info")
+    async def import_info(request: Request) -> dict[str, Any]:
+        internal = _internal_projects_dir(request)
+        return {
+            "internalDir": str(internal) if internal is not None else None,
+            "gitAvailable": shutil.which("git") is not None,
+            "maxUploadBytes": MAX_UPLOAD_BYTES,
+        }
+
+    @app.post("/api/projects/import/git")
+    async def project_import_git(request: Request):
+        internal = _internal_projects_dir(request)
+        if internal is None:
+            return error_response(400, "internal_dir_missing", "Internal projects directory is not configured")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected a JSON object with repository url")
+        try:
+            result = await asyncio.to_thread(
+                import_git_project,
+                str(payload.get("url") or ""),
+                payload.get("branch") if isinstance(payload.get("branch"), str) else None,
+                payload.get("folder") if isinstance(payload.get("folder"), str) else None,
+                internal,
+                manager(request),
+            )
+        except ImportConflictError as exc:
+            return error_response(409, "folder_exists", str(exc))
+        except ImportValidationError as exc:
+            return error_response(422, "import_failed", str(exc))
+        except Exception as exc:
+            logger.exception("Git project import failed")
+            return error_response(500, "import_failed", str(exc))
+        return {"ok": True, **result}
+
+    @app.post("/api/projects/import/upload")
+    async def project_import_upload(
+        request: Request,
+        filename: str = Query(...),
+        folder: str | None = Query(default=None),
+    ):
+        internal = _internal_projects_dir(request)
+        if internal is None:
+            return error_response(400, "internal_dir_missing", "Internal projects directory is not configured")
+        try:
+            internal.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return error_response(500, "internal_dir_error", f"Internal projects directory is not writable: {exc}")
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > MAX_UPLOAD_BYTES:
+                    return error_response(413, "upload_too_large", f"Upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit")
+            except ValueError:
+                pass
+        tmp_path = internal / f".kicad-upload-{uuid.uuid4().hex}.zip"
+        try:
+            total = 0
+            with tmp_path.open("wb") as out:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_BYTES:
+                        return error_response(413, "upload_too_large", f"Upload exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit")
+                    out.write(chunk)
+            if total == 0:
+                return error_response(400, "empty_upload", "Uploaded file is empty")
+            result = await asyncio.to_thread(
+                import_uploaded_zip,
+                tmp_path,
+                filename,
+                folder,
+                internal,
+                manager(request),
+            )
+        except ImportConflictError as exc:
+            return error_response(409, "folder_exists", str(exc))
+        except ImportValidationError as exc:
+            return error_response(422, "import_failed", str(exc))
+        except Exception as exc:
+            logger.exception("ZIP project import failed")
+            return error_response(500, "import_failed", str(exc))
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return {"ok": True, **result}
 
     @app.get("/api/events")
     async def events(

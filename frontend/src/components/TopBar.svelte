@@ -57,6 +57,11 @@
       app.openProjectBrowser();
       return;
     }
+    if (value === '__import__') {
+      select.value = app.projectId;
+      app.openImportDialog();
+      return;
+    }
     if (value && value !== app.projectId) app.openProject(value);
   }
 </script>
@@ -82,6 +87,7 @@
         <option value={p.id}>{optionLabel(p)}</option>
       {/each}
       <option value="__browse__">Browse projects…</option>
+      <option value="__import__">Add project (Git / ZIP)…</option>
     </select>
     <button
       class="icon-btn project-tool-btn"
@@ -90,6 +96,14 @@
       aria-label="Browse all projects"
     >
       <Icon name="folder" size={15} />
+    </button>
+    <button
+      class="icon-btn project-tool-btn"
+      onclick={() => app.openImportDialog()}
+      title="Add project from Git or ZIP"
+      aria-label="Add project from Git or ZIP"
+    >
+      <Icon name="plus" size={15} />
     </button>
     {#if app.projectId}
       <button

@@ -39,6 +39,11 @@ sudo chown -R 10001:10001 /srv/kictarce-projects
 scanner recursively finds directories containing `.kicad_pro` or `.kicad_sch`
 (up to 6 levels deep).
 
+Projects can also be added later from the viewer UI using **Add project**
+(Git clone or ZIP upload). Those projects are stored in the internal folder
+`/data/projects`, backed by the persistent `kictarce-data` Docker volume. The
+image includes `git` for Git imports.
+
 ## 2. Add the project in Dokploy
 
 1. In Dokploy, create a project (for example **KicTarce**).

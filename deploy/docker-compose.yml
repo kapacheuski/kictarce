@@ -10,6 +10,7 @@ services:
       - "${KICTARCE_PORT:-8091}:8000"
     environment:
       VIEWER_ROOTS: /projects
+      KICTARCE_INTERNAL_DIR: /data/projects
       VIEWER_HOST: 0.0.0.0
       VIEWER_PORT: "8000"
       VIEWER_WATCH: "${VIEWER_WATCH:-1}"

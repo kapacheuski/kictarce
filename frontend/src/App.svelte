@@ -9,6 +9,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import ProjectBrowser from './components/ProjectBrowser.svelte';
+  import ProjectImportDialog from './components/ProjectImportDialog.svelte';
   import MismatchReport from './components/MismatchReport.svelte';
   import Icon from './components/Icon.svelte';
 
@@ -67,6 +68,10 @@
         app.closeMismatchReport();
         return;
       }
+      if (app.importDialogOpen) {
+        app.closeImportDialog();
+        return;
+      }
       if (app.projectBrowserOpen) {
         app.closeProjectBrowser();
         return;
@@ -92,7 +97,7 @@
       app.commandOpen = true;
       return;
     }
-    if (app.projectBrowserOpen || app.showMismatchReport) return;
+    if (app.projectBrowserOpen || app.showMismatchReport || app.importDialogOpen) return;
     if (typing || app.commandOpen) return;
     switch (e.key) {
       case '?':
@@ -195,6 +200,9 @@
   <CommandPalette />
   {#if app.projectBrowserOpen}
     <ProjectBrowser />
+  {/if}
+  {#if app.importDialogOpen}
+    <ProjectImportDialog />
   {/if}
   {#if app.showMismatchReport && app.linkMap}
     <MismatchReport />

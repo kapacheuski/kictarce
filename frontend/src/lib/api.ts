@@ -1,5 +1,7 @@
 import type {
   BomResponse,
+  ImportInfo,
+  ImportResult,
   LinkMap,
   PcbScene,
   ProjectDetail,
@@ -73,4 +75,49 @@ export async function fetchBom(projectId: string, signal?: AbortSignal): Promise
 
 export async function fetchStackup(projectId: string, signal?: AbortSignal): Promise<StackupResponse> {
   return getJson<StackupResponse>(projectApiPath(projectId, '/stackup'), signal);
+}
+
+async function readJsonResponse<T>(res: Response): Promise<T> {
+  let data: unknown = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const err = data as { error?: { message?: string } } | null;
+    throw new Error(err?.error?.message || `${res.status} ${res.statusText}`);
+  }
+  return data as T;
+}
+
+export async function fetchImportInfo(signal?: AbortSignal): Promise<ImportInfo> {
+  return getJson<ImportInfo>('/api/projects/import/info', signal);
+}
+
+export async function importGitProject(payload: {
+  url: string;
+  branch?: string;
+  folder?: string;
+}): Promise<ImportResult> {
+  const res = await fetch('/api/projects/import/git', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return readJsonResponse<ImportResult>(res);
+}
+
+export async function uploadProjectZip(file: File, folder?: string): Promise<ImportResult> {
+  const params = new URLSearchParams({ filename: file.name });
+  if (folder && folder.trim()) params.set('folder', folder.trim());
+  const res = await fetch(`/api/projects/import/upload?${params.toString()}`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/octet-stream' },
+    body: file,
+  });
+  return readJsonResponse<ImportResult>(res);
 }

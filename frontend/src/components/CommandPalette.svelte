@@ -113,6 +113,14 @@
         run: () => app.openProjectBrowser(),
       },
       {
+        id: 'cmd-add-project',
+        category: 'Commands',
+        title: 'Add project from Git or ZIP…',
+        sub: 'Import into the internal projects folder',
+        icon: 'plus',
+        run: () => app.openImportDialog(),
+      },
+      {
         id: 'cmd-library',
         category: 'Commands',
         title: 'Open library explorer in new window',
