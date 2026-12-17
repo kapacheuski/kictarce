@@ -615,6 +615,15 @@ export interface PcbAppearance {
   highContrast: boolean;
 }
 
+export interface SchematicAppearance {
+  /**
+   * Per field-name display override. Absent: follow KiCad visibility (hidden
+   * fields stay hidden). true: always show including KiCad-hidden fields.
+   * false: always hide.
+   */
+  fieldVisibility: Record<string, boolean>;
+}
+
 export interface SavedPreset {
   name: string;
   layerStates: Record<string, LayerState>;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/state.svelte';
   import SheetsPanel from './SheetsPanel.svelte';
+  import SchematicPanel from './SchematicPanel.svelte';
   import LayersPanel from './LayersPanel.svelte';
 </script>
 
@@ -12,6 +13,7 @@
   <div class="sidebar-scroll">
     {#if app.project}
       <SheetsPanel />
+      <SchematicPanel />
       <LayersPanel />
       {#if app.project.boardStats}
         <div class="panel-section">

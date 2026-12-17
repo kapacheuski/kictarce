@@ -25,6 +25,7 @@ import type {
   PcbScene,
   ProjectDetail,
   SavedPreset,
+  SchematicAppearance,
   SchematicScene,
   SchematicSymbol,
   SelectionInfo,
@@ -36,6 +37,7 @@ const LAST_PROJECT_KEY = 'kv-last-project';
 const STARRED_KEY = 'kv-starred-projects';
 const PRESETS_KEY = 'kv-pcb-presets';
 const APPEARANCE_KEY = (projectId: string) => `kv-pcb-appearance:${projectId}`;
+const SCHEMATIC_APPEARANCE_KEY = (projectId: string) => `kv-schematic-appearance:${projectId}`;
 
 function loadStarredProjects(): string[] {
   try {
@@ -154,6 +156,9 @@ export class AppState {
   // pcb appearance
   pcbAppearance = $state<PcbAppearance>(defaultAppearance(null));
   userPresets = $state<Record<string, SavedPreset>>({});
+
+  // schematic appearance / field visibility
+  schematicAppearance = $state<SchematicAppearance>({ fieldVisibility: {} });
 
   // realtime / status
   liveStatus = $state<'connecting' | 'connected' | 'reconnecting' | 'offline'>('connecting');
@@ -307,6 +312,7 @@ export class AppState {
   async openProject(projectId: string, opts: { fromUrl?: boolean } = {}): Promise<void> {
     const seq = ++this._loadSeq;
     this.projectId = projectId;
+    this.initSchematicAppearance();
     this.loadingProject = true;
     this.errorMessage = '';
     this.toast = null;
@@ -634,6 +640,57 @@ export class AppState {
       prev.activeLayer && pcb.layers.some((l) => l.technicalName === prev.activeLayer) ? prev.activeLayer : null;
     this.pcbAppearance = { ...prev, activeLayer, layerStates };
     this.persistAppearance();
+  }
+
+  // --- schematic appearance -------------------------------------------
+  initSchematicAppearance(): void {
+    const empty: SchematicAppearance = { fieldVisibility: {} };
+    if (!this.projectId) {
+      this.schematicAppearance = empty;
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(SCHEMATIC_APPEARANCE_KEY(this.projectId));
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SchematicAppearance> | null;
+        const vis = parsed && typeof parsed.fieldVisibility === 'object' && parsed.fieldVisibility ? parsed.fieldVisibility : {};
+        const fieldVisibility: Record<string, boolean> = {};
+        for (const [name, value] of Object.entries(vis)) {
+          if (typeof value === 'boolean') fieldVisibility[name] = value;
+        }
+        this.schematicAppearance = { fieldVisibility };
+        return;
+      }
+    } catch {}
+    this.schematicAppearance = empty;
+  }
+
+  persistSchematicAppearance(): void {
+    if (!this.projectId) return;
+    try {
+      localStorage.setItem(SCHEMATIC_APPEARANCE_KEY(this.projectId), JSON.stringify(this.schematicAppearance));
+    } catch {}
+  }
+
+  setSchematicFieldVisible(name: string, visible: boolean): void {
+    this.schematicAppearance = {
+      ...this.schematicAppearance,
+      fieldVisibility: { ...this.schematicAppearance.fieldVisibility, [name]: visible },
+    };
+    this.persistSchematicAppearance();
+  }
+
+  setSchematicFields(visibility: Record<string, boolean>): void {
+    this.schematicAppearance = {
+      ...this.schematicAppearance,
+      fieldVisibility: { ...visibility },
+    };
+    this.persistSchematicAppearance();
+  }
+
+  resetSchematicFields(): void {
+    this.schematicAppearance = { fieldVisibility: {} };
+    this.persistSchematicAppearance();
   }
 
   persistAppearance(): void {

@@ -67,6 +67,7 @@
 
   function currentState(): ViewportState {
     const appearance = kind === 'pcb' ? app.pcbAppearance : null;
+    const schAppearance = kind === 'schematic' ? app.schematicAppearance : null;
     return {
       theme: paletteFor(app.resolvedTheme),
       resolvedTheme: app.resolvedTheme,
@@ -83,6 +84,9 @@
             filters: { ...appearance.filters },
             collapsedGroups: { ...appearance.collapsedGroups },
           }
+        : undefined,
+      schematicAppearance: schAppearance
+        ? { fieldVisibility: { ...schAppearance.fieldVisibility } }
         : undefined,
     };
   }

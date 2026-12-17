@@ -1,6 +1,7 @@
 import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { Camera, type Extent } from '../camera';
 import { hasKicadMarkup, parseKicadText } from '../kicadText';
+import { isSchematicFieldVisible } from '../schematicFields';
 import {
   type CanvasPalette,
   type ResolvedTheme,
@@ -20,6 +21,7 @@ import type {
   PcbTrack,
   PcbVia,
   PcbZone,
+  SchematicAppearance,
   SchematicLabel,
   SchematicScene,
   SchematicSymbol,
@@ -36,6 +38,7 @@ export interface ViewportState {
   rulerActive: boolean;
   units: 'mm' | 'mil';
   pcbAppearance?: PcbAppearance;
+  schematicAppearance?: SchematicAppearance;
 }
 
 export interface ViewportCallbacks {
@@ -551,6 +554,7 @@ export class SceneViewport {
   // Signatures used to skip redundant rebuilds / renders.
   private overlaySig = '';
   private pcbAppearanceSig = '';
+  private schematicAppearanceSig = '';
   private dimSig = '';
   private overlayLabelsSig = '';
   private trackLabelsSig = '';
@@ -1766,13 +1770,22 @@ export class SceneViewport {
     ].join('|');
   }
 
+  private schematicAppearanceSignature(app?: SchematicAppearance | null): string {
+    const visibility = app?.fieldVisibility;
+    if (!visibility) return '';
+    return Object.keys(visibility)
+      .sort()
+      .map((key) => `${key}:${visibility[key] ? 1 : 0}`)
+      .join(',');
+  }
+
   private overlaySignature(state: ViewportState): string {
     if (this.kind === 'schematic') {
       const hl = state.highlighted
         .filter((h) => h.schId != null)
         .map((h) => `${h.schId}:${h.hex}`)
         .join(',');
-      return `${hl}|${state.selectedRef}|${state.resolvedTheme}`;
+      return `${hl}|${state.selectedRef}|${state.resolvedTheme}|${this.schematicAppearanceSignature(state.schematicAppearance)}`;
     }
     const hl = state.highlighted
       .filter((h) => h.pcbId != null)
@@ -1819,6 +1832,7 @@ export class SceneViewport {
       this.rulerHover = null;
       this.overlaySig = '';
       this.pcbAppearanceSig = '';
+      this.schematicAppearanceSig = '';
       this.overlayLabelsSig = '';
       this.trackLabelsSig = '';
       this.lastTrackLabelInputs = '';
@@ -1873,6 +1887,9 @@ export class SceneViewport {
 
   applyState(state: ViewportState): void {
     const themeChanged = this.lastState?.resolvedTheme !== state.resolvedTheme;
+    const nextSchematicSig = this.kind === 'schematic' ? this.schematicAppearanceSignature(state.schematicAppearance) : '';
+    const schematicChanged = this.kind === 'schematic' && nextSchematicSig !== this.schematicAppearanceSig;
+    if (schematicChanged) this.schematicAppearanceSig = nextSchematicSig;
     const rulerWasActive = this.rulerActive;
     this.rulerActive = !!state.rulerActive;
     const rulerToggled = rulerWasActive !== this.rulerActive;
@@ -1893,7 +1910,7 @@ export class SceneViewport {
       }
     }
     if (this.initialized && this.scene) {
-      if (themeChanged) {
+      if (themeChanged || schematicChanged) {
         this.buildScene();
         this.applyStateToScene(state);
         this.updateRulerOverlay();
@@ -2133,7 +2150,14 @@ export class SceneViewport {
 
     // Symbols
     for (const sym of scene.symbols) {
-      this.drawSchematicSymbol(content, texts, sym, theme, sym.dnp ? 0.55 : 1);
+      this.drawSchematicSymbol(
+        content,
+        texts,
+        sym,
+        theme,
+        sym.dnp ? 0.55 : 1,
+        this.lastState?.schematicAppearance,
+      );
     }
 
     // Labels
@@ -2274,6 +2298,7 @@ export class SceneViewport {
     sym: SchematicSymbol,
     theme: CanvasPalette,
     dim = 1,
+    appearance?: SchematicAppearance | null,
   ): void {
     // shapes
     for (const sh of sym.shapes) {
@@ -2368,10 +2393,9 @@ export class SceneViewport {
       }
     }
 
-    // Fields
+    // Fields (all component properties, controlled by per-field visibility).
     for (const field of sym.fields) {
-      if (field.hidden || !field.value) continue;
-      if (field.name === 'Footprint' || field.name === 'Datasheet' || field.name === 'Description') continue;
+      if (!field.value || !isSchematicFieldVisible(field, appearance)) continue;
       const color =
         field.name === 'Reference'
           ? theme.ref || theme.text
@@ -2428,7 +2452,14 @@ export class SceneViewport {
     // dim veil so everything else is dimmed while the part stays readable.
     if (!hasHighlight && hasComponentSelection) {
       for (const sym of selectedSymbols) {
-        this.drawSchematicSymbol(overlay, overlayTexts, sym, theme, 1);
+        this.drawSchematicSymbol(
+          overlay,
+          overlayTexts,
+          sym,
+          theme,
+          1,
+          state.schematicAppearance,
+        );
       }
     }
 
