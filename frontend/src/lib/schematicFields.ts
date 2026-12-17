@@ -1,10 +1,18 @@
-import type { SchematicAppearance, SchematicScene, SymbolField } from './types';
+import type { SchematicAppearance, SchematicScene, SchematicSymbol, SymbolField } from './types';
 
 export interface SchematicFieldInfo {
   name: string;
   count: number;
   visibleCount: number;
   hiddenCount: number;
+}
+
+/** True for real components (not power symbols/flags, whose references start with '#'). */
+export function isComponentSymbol(
+  sym: Pick<SchematicSymbol, 'ref'> & Partial<Pick<SchematicSymbol, 'power' | 'powerFlag' | 'isPowerFlag'>>,
+): boolean {
+  if (sym.power || sym.powerFlag || sym.isPowerFlag) return false;
+  return !(sym.ref || '').trim().startsWith('#');
 }
 
 /**
@@ -29,6 +37,8 @@ export function collectSchematicFields(scene: SchematicScene | null | undefined)
   for (const sym of scene?.symbols ?? []) {
     for (const field of sym.fields) {
       if (!field.name || !field.value) continue;
+      // References belong on real components only; never count/show #PWR/#FLG refs.
+      if (field.name === 'Reference' && !isComponentSymbol(sym)) continue;
       let info = map.get(field.name);
       if (!info) {
         info = { name: field.name, count: 0, visibleCount: 0, hiddenCount: 0 };

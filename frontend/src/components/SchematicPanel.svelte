@@ -1,7 +1,25 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { app } from '../lib/state.svelte';
   import { collectSchematicFields, type SchematicFieldInfo } from '../lib/schematicFields';
   import Icon from './Icon.svelte';
+
+  const COLLAPSE_KEY = 'kv-sch-fields-collapsed';
+  let collapsed = $state(false);
+
+  onMount(() => {
+    try {
+      const raw = localStorage.getItem(COLLAPSE_KEY);
+      if (raw != null) collapsed = raw === '1';
+    } catch {}
+  });
+
+  function toggleCollapsed() {
+    collapsed = !collapsed;
+    try {
+      localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0');
+    } catch {}
+  }
 
   const fields = $derived.by<SchematicFieldInfo[]>(() => collectSchematicFields(app.schScene));
 
@@ -28,65 +46,107 @@
 </script>
 
 <div class="panel-section">
-  <div class="panel-section-header">
-    <div class="panel-title">
-      <Icon name="schematic" size={13} />
-      Schematic Text &amp; Fields
-    </div>
+  <div class="panel-section-header sch-panel-header">
+    <button
+      class="sch-header-toggle"
+      onclick={toggleCollapsed}
+      title={collapsed ? 'Expand schematic text fields' : 'Collapse schematic text fields'}
+      aria-label={collapsed ? 'Expand schematic text fields' : 'Collapse schematic text fields'}
+      aria-expanded={!collapsed}
+    >
+      <span class="collapse-btn sch-chevron" class:open={!collapsed}>
+        <Icon name="chevron" size={11} />
+      </span>
+      <span class="panel-title">
+        <Icon name="schematic" size={13} />
+        Schematic Text &amp; Fields
+      </span>
+    </button>
     {#if fields.length}
       <span class="count">{fields.filter(isShown).length}/{fields.length}</span>
     {/if}
   </div>
-  <div class="panel-body">
-    {#if !app.project}
-      <div class="empty-state">No project selected.</div>
-    {:else if !app.schScene}
-      <div class="empty-state">No schematic loaded.</div>
-    {:else if !fields.length}
-      <div class="empty-state">No component fields on this sheet.</div>
-    {:else}
-      <p class="sch-fields-hint">
-        Show or hide any component field present on this schematic, including custom fields like Manufacturer, MPN or Rev.
-        Hidden KiCad fields become visible when switched on.
-      </p>
-      <div class="sch-field-actions">
-        <button class="mini-btn" onclick={() => setAll(true)} title="Show every field, including KiCad-hidden ones">
-          <Icon name="eye" size={12} /> Show all
-        </button>
-        <button class="mini-btn" onclick={() => setAll(false)} title="Hide all component fields">
-          <Icon name="eye-off" size={12} /> Hide all
-        </button>
-        <button class="mini-btn" onclick={() => app.resetSchematicFields()} title="Restore KiCad default visibility">
-          <Icon name="refresh" size={12} /> Defaults
-        </button>
-      </div>
-      <div class="sch-field-list" role="list" aria-label="Schematic component fields">
-        {#each fields as info (info.name)}
-          {@const shown = isShown(info)}
-          <label class="sch-field-row" class:off={!shown} class:has-hidden={info.hiddenCount > 0}>
-            <input
-              type="checkbox"
-              checked={shown}
-              onchange={(e) => app.setSchematicFieldVisible(info.name, (e.currentTarget as HTMLInputElement).checked)}
-            />
-            <span class="sch-field-name">{info.name}</span>
-            <span class="sch-field-meta" title={summary(info)}>
-              {info.count}
-              {#if info.hiddenCount > 0}
-                <span class="sch-field-hidden-tag" title="Some properties are marked hidden in KiCad">hidden</span>
-              {/if}
-            </span>
-            <span class="sch-field-eye" title={shown ? 'Field visible' : 'Field hidden'}>
-              <Icon name={shown ? 'eye' : 'eye-off'} size={12} />
-            </span>
-          </label>
-        {/each}
-      </div>
-    {/if}
-  </div>
+  {#if !collapsed}
+    <div class="panel-body">
+      {#if !app.project}
+        <div class="empty-state">No project selected.</div>
+      {:else if !app.schScene}
+        <div class="empty-state">No schematic loaded.</div>
+      {:else if !fields.length}
+        <div class="empty-state">No component fields on this sheet.</div>
+      {:else}
+        <p class="sch-fields-hint">
+          Show or hide any component field present on this schematic, including custom fields like Manufacturer, MPN or Rev.
+          Hidden KiCad fields become visible when switched on. Power symbols only show their value, never #PWR/#FLG references.
+        </p>
+        <div class="sch-field-actions">
+          <button class="mini-btn" onclick={() => setAll(true)} title="Show every field, including KiCad-hidden ones">
+            <Icon name="eye" size={12} /> Show all
+          </button>
+          <button class="mini-btn" onclick={() => setAll(false)} title="Hide all component fields">
+            <Icon name="eye-off" size={12} /> Hide all
+          </button>
+          <button class="mini-btn" onclick={() => app.resetSchematicFields()} title="Restore KiCad default visibility (component references shown, power symbol references hidden)">
+            <Icon name="refresh" size={12} /> Defaults
+          </button>
+        </div>
+        <div class="sch-field-list" role="list" aria-label="Schematic component fields">
+          {#each fields as info (info.name)}
+            {@const shown = isShown(info)}
+            <label class="sch-field-row" class:off={!shown} class:has-hidden={info.hiddenCount > 0}>
+              <input
+                type="checkbox"
+                checked={shown}
+                onchange={(e) => app.setSchematicFieldVisible(info.name, (e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span class="sch-field-name">{info.name}</span>
+              <span class="sch-field-meta" title={summary(info)}>
+                {info.count}
+                {#if info.hiddenCount > 0}
+                  <span class="sch-field-hidden-tag" title="Some properties are marked hidden in KiCad">hidden</span>
+                {/if}
+              </span>
+              <span class="sch-field-eye" title={shown ? 'Field visible' : 'Field hidden'}>
+                <Icon name={shown ? 'eye' : 'eye-off'} size={12} />
+              </span>
+            </label>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
+  .sch-panel-header {
+    padding: 6px 12px 6px 7px;
+  }
+  .sch-header-toggle {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+    padding: 0;
+    color: inherit;
+    text-align: left;
+  }
+  .sch-header-toggle:hover .panel-title {
+    color: var(--text);
+  }
+  .sch-chevron {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    transform: rotate(0deg);
+    transition: transform 120ms ease;
+  }
+  .sch-chevron.open {
+    transform: rotate(90deg);
+  }
+  .sch-header-toggle .panel-title {
+    gap: 5px;
+  }
   .sch-fields-hint {
     margin: 0 0 8px;
     font-size: 10px;

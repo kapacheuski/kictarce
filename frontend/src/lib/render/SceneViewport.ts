@@ -1,7 +1,7 @@
 import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { Camera, type Extent } from '../camera';
 import { hasKicadMarkup, parseKicadText } from '../kicadText';
-import { isSchematicFieldVisible } from '../schematicFields';
+import { isComponentSymbol, isSchematicFieldVisible } from '../schematicFields';
 import {
   type CanvasPalette,
   type ResolvedTheme,
@@ -2394,8 +2394,11 @@ export class SceneViewport {
     }
 
     // Fields (all component properties, controlled by per-field visibility).
+    const componentSymbol = isComponentSymbol(sym);
     for (const field of sym.fields) {
       if (!field.value || !isSchematicFieldVisible(field, appearance)) continue;
+      // Power symbols/flags show their Value (net name), never #PWR/#FLG references.
+      if (field.name === 'Reference' && !componentSymbol) continue;
       const color =
         field.name === 'Reference'
           ? theme.ref || theme.text

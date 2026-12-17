@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collectSchematicFields, isSchematicFieldVisible } from './schematicFields';
+import { collectSchematicFields, isComponentSymbol, isSchematicFieldVisible } from './schematicFields';
 import type { SchematicScene } from './types';
 
 describe('schematic field visibility', () => {
@@ -15,6 +15,13 @@ describe('schematic field visibility', () => {
     expect(isSchematicFieldVisible(visible, { fieldVisibility: { Value: true } })).toBe(true);
     // Unrelated overrides don't affect a field.
     expect(isSchematicFieldVisible(hidden, { fieldVisibility: { Rev: true } })).toBe(false);
+  });
+
+  it('identifies real component symbols vs power symbols/flags', () => {
+    expect(isComponentSymbol({ ref: 'R1' })).toBe(true);
+    expect(isComponentSymbol({ ref: '#PWR01', power: true })).toBe(false);
+    expect(isComponentSymbol({ ref: '#FLG01', powerFlag: true })).toBe(false);
+    expect(isComponentSymbol({ ref: '#SYM1' })).toBe(false);
   });
 
   it('collects all component fields sorted with Reference and Value first', () => {
@@ -34,6 +41,14 @@ describe('schematic field visibility', () => {
             { name: 'MPN', value: 'RC0603', hidden: true },
           ],
         },
+        {
+          ref: '#PWR01',
+          power: true,
+          fields: [
+            { name: 'Reference', value: '#PWR01', hidden: false },
+            { name: 'Value', value: 'GND', hidden: false },
+          ],
+        },
       ],
     } as unknown as SchematicScene;
 
@@ -44,8 +59,11 @@ describe('schematic field visibility', () => {
       'Manufacturer',
       'MPN',
     ]);
+    const reference = fields.find((f) => f.name === 'Reference');
+    expect(reference).toMatchObject({ count: 1, visibleCount: 1, hiddenCount: 0 });
     const value = fields.find((f) => f.name === 'Value');
-    expect(value).toMatchObject({ count: 2, visibleCount: 2, hiddenCount: 0 });
+    // R, C plus the power symbol's Value (net name); power reference is excluded.
+    expect(value).toMatchObject({ count: 3, visibleCount: 3, hiddenCount: 0 });
     const mpn = fields.find((f) => f.name === 'MPN');
     expect(mpn).toMatchObject({ count: 1, visibleCount: 0, hiddenCount: 1 });
   });
