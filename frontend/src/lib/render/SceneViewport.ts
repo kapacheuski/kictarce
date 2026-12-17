@@ -2005,7 +2005,7 @@ export class SceneViewport {
         // Teardrops are generated pad/track fillets; their outlines are noisy
         // at zoom and only meaningful when the copper is actually filled.
         if (z.teardrop) continue;
-        const stroke = { width: 0.1, color: colorNum, alpha: 1, join: 'round' as const };
+        const stroke = { width: 0.05, color: colorNum, alpha: 1, join: 'round' as const };
         zonesG.poly(z.points.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
         if (z.holes?.length) {
           for (const hole of z.holes) {
