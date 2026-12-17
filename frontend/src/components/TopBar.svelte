@@ -24,7 +24,7 @@
 
 <header class="topbar">
   <div class="brand">
-    <div class="brand-mark">KV</div>
+    <div class="brand-mark">KT</div>
     <div>
       <div class="brand-name">KicTarce</div>
       <div class="brand-sub">Schematic · PCB · Live</div>
