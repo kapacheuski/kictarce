@@ -12,6 +12,8 @@ services:
     init: true
     expose:
       - "8000"
+    networks:
+      - dokploy-network
     environment:
       VIEWER_ROOTS: /projects
       KICTARCE_INTERNAL_DIR: /data/projects
@@ -38,6 +40,12 @@ services:
       start_period: 15s
     labels:
       - "com.kictarce.service=kictarce"
+      # Traefik must reach the container over Dokploy's shared network.
+      - "traefik.docker.network=dokploy-network"
 
 volumes:
   kictarce-data:
+
+networks:
+  dokploy-network:
+    external: true

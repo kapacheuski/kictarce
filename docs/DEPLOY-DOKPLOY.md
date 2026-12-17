@@ -122,6 +122,12 @@ Expected response contains `"status":"ok"`.
   ```bash
   sudo -u '#10001' ls /srv/kictarce-projects
   ```
+- **Container healthy but domain does not load (no requests in container
+  logs):** the container is not reachable by Traefik. The stack attaches
+  `kictarce` to the external `dokploy-network` and sets
+  `traefik.docker.network=dokploy-network`. Make sure the Dokploy domain routes
+  to service `kictarce` on port `8000`, then redeploy the Compose stack so the
+  network/labels are applied. Check Dokploy's Traefik logs for 404/504 errors.
 - **Container unhealthy:** inspect Dokploy deployment logs. The healthcheck
   calls `http://127.0.0.1:8000/api/health` inside the container.
 - **HTML loads but API/SSE fails:** make sure the Dokploy domain routes to
