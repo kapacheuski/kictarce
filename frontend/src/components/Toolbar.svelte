@@ -72,6 +72,14 @@
         Click a net or component to probe · Shift-click to add nets
       </span>
     {/if}
+    <button
+      class="mini-btn"
+      class:active={app.rulerMode}
+      title="Ruler / measure distance (R)"
+      onclick={() => app.toggleRuler()}
+    >
+      <Icon name="ruler" size={12} /> Ruler
+    </button>
     <span class="highlight-label" style="margin-left: auto;">Probe</span>
     <div class="segmented" role="group" aria-label="Probe mode" title="Click probe type: Net highlights a net; Component selects and highlights a component (P)">
       <button class:active={app.probeMode === 'net'} onclick={() => app.setProbeMode('net')}>Net</button>

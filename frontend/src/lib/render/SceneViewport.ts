@@ -107,6 +107,10 @@ function textAnchor(justify: string): { ax: number; ay: number } {
   return { ax, ay };
 }
 
+function isMirroredJustify(justify: string): boolean {
+  return /\bmirror\b/i.test(justify || '');
+}
+
 function makeText(
   text: string,
   sizeMm: number,
@@ -442,8 +446,18 @@ export class SceneViewport {
       rotation: angleRad,
       stroke,
     });
-    t.position.set(mx, my);
-    container.addChild(t);
+    // Connection/net names stay readable even when the board is mirrored.
+    if (this.camera.flipX) {
+      const wrap = new Container();
+      wrap.position.set(mx, my);
+      wrap.scale.x = -1;
+      t.rotation = -angleRad;
+      wrap.addChild(t);
+      container.addChild(wrap);
+    } else {
+      t.position.set(mx, my);
+      container.addChild(t);
+    }
     return true;
   }
 
@@ -514,8 +528,17 @@ export class SceneViewport {
       rotation,
       stroke,
     });
-    t.position.set(pad.x, pad.y);
-    container.addChild(t);
+    if (this.camera.flipX) {
+      const wrap = new Container();
+      wrap.position.set(pad.x, pad.y);
+      wrap.scale.x = -1;
+      t.rotation = -rotation;
+      wrap.addChild(t);
+      container.addChild(wrap);
+    } else {
+      t.position.set(pad.x, pad.y);
+      container.addChild(t);
+    }
     return true;
   }
 
@@ -1128,8 +1151,16 @@ export class SceneViewport {
     pill
       .roundRect(lx - pillW / 2, ly - pillH / 2, pillW, pillH, 4 / scale)
       .stroke({ width: 1 / scale, color: accent, alpha: 1 });
-    text.position.set(lx, ly);
-    texts.addChild(text);
+    if (this.camera.flipX) {
+      const wrap = new Container();
+      wrap.position.set(lx, ly);
+      wrap.scale.x = -1;
+      wrap.addChild(text);
+      texts.addChild(wrap);
+    } else {
+      text.position.set(lx, ly);
+      texts.addChild(text);
+    }
     this.rulerRoot.addChildAt(pill, 1);
     this.requestRender();
   }
@@ -2256,8 +2287,21 @@ export class SceneViewport {
         ay,
         rotation: normalizeTextRotation(tx.angle || 0),
       });
-      text.position.set(tx.x, tx.y);
-      group.addChild(text);
+      // Back-side text is stored mirrored in KiCad. Wrapping it in a mirrored
+      // container means top view shows bottom silk mirrored, and flipping the
+      // board (mirrored view) shows bottom silk readable while front silk
+      // mirrors. (Mirroring via a container avoids Pixi text negative-scale
+      // artifacts.)
+      if (isMirroredJustify(tx.justify || '')) {
+        const wrap = new Container();
+        wrap.position.set(tx.x, tx.y);
+        wrap.scale.x = -1;
+        wrap.addChild(text);
+        group.addChild(wrap);
+      } else {
+        text.position.set(tx.x, tx.y);
+        group.addChild(text);
+      }
     }
   }
 
@@ -2447,8 +2491,16 @@ export class SceneViewport {
               ay,
               rotation: normalizeTextRotation(tx.angle || 0),
             });
-            t.position.set(tx.x, tx.y);
-            overlayTexts.addChild(t);
+            if (isMirroredJustify(tx.justify || '')) {
+              const wrap = new Container();
+              wrap.position.set(tx.x, tx.y);
+              wrap.scale.x = -1;
+              wrap.addChild(t);
+              overlayTexts.addChild(wrap);
+            } else {
+              t.position.set(tx.x, tx.y);
+              overlayTexts.addChild(t);
+            }
           }
         }
         for (const pad of selPads) {

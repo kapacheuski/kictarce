@@ -700,7 +700,14 @@ export class AppState {
   }
 
   setActiveSide(side: 'top' | 'bottom'): void {
-    this.pcbAppearance = { ...this.pcbAppearance, activeSide: side, activeLayer: null };
+    // Flipping to the bottom view mirrors the board horizontally like holding
+    // the physical PCB in your hand; switching back returns to the top view.
+    this.pcbAppearance = {
+      ...this.pcbAppearance,
+      activeSide: side,
+      activeLayer: null,
+      mirror: side === 'bottom',
+    };
     this.persistAppearance();
   }
 
