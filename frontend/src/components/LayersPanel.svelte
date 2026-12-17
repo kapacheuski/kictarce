@@ -1,9 +1,27 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { app } from '../lib/state.svelte';
   import { BUILTIN_PRESETS } from '../lib/presets';
   import { cssColorToHex } from '../lib/theme';
   import type { PcbLayer } from '../lib/types';
   import Icon from './Icon.svelte';
+
+  const COLLAPSE_KEY = 'kv-pcb-layers-collapsed';
+  let collapsed = $state(false);
+
+  onMount(() => {
+    try {
+      const raw = localStorage.getItem(COLLAPSE_KEY);
+      if (raw != null) collapsed = raw === '1';
+    } catch {}
+  });
+
+  function toggleCollapsed() {
+    collapsed = !collapsed;
+    try {
+      localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0');
+    } catch {}
+  }
 
   let presetNameInput = $state('');
   let fileInput: HTMLInputElement | undefined = $state();
@@ -95,17 +113,29 @@
 </script>
 
 <div class="panel-section">
-  <div class="panel-section-header">
-    <div class="panel-title">
-      <Icon name="layers" size={13} />
-      PCB Layers &amp; Appearance
-    </div>
+  <div class="panel-section-header pcb-panel-header">
+    <button
+      class="pcb-header-toggle"
+      onclick={toggleCollapsed}
+      title={collapsed ? 'Expand PCB layers and appearance' : 'Collapse PCB layers and appearance'}
+      aria-label={collapsed ? 'Expand PCB layers and appearance' : 'Collapse PCB layers and appearance'}
+      aria-expanded={!collapsed}
+    >
+      <span class="collapse-btn pcb-chevron" class:open={!collapsed}>
+        <Icon name="chevron" size={11} />
+      </span>
+      <span class="panel-title">
+        <Icon name="layers" size={13} />
+        PCB Layers &amp; Appearance
+      </span>
+    </button>
     {#if app.pcbScene}
       <span class="count" style="font-family: var(--mono); font-size: 9.5px; color: var(--text-muted);">
         {boardView.toUpperCase()}
       </span>
     {/if}
   </div>
+  {#if !collapsed}
   <div class="panel-body">
     {#if !app.pcbScene}
       <div class="empty-state">No PCB board in this project.</div>
@@ -304,4 +334,37 @@
       </div>
     {/if}
   </div>
+  {/if}
 </div>
+
+<style>
+  .pcb-panel-header {
+    padding: 6px 12px 6px 7px;
+  }
+  .pcb-header-toggle {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 auto;
+    padding: 0;
+    color: inherit;
+    text-align: left;
+  }
+  .pcb-header-toggle:hover .panel-title {
+    color: var(--text);
+  }
+  .pcb-chevron {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    transform: rotate(0deg);
+    transition: transform 120ms ease;
+  }
+  .pcb-chevron.open {
+    transform: rotate(90deg);
+  }
+  .pcb-header-toggle .panel-title {
+    gap: 5px;
+  }
+</style>
