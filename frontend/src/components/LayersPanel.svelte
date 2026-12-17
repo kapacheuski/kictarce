@@ -24,9 +24,11 @@
     const layers = app.pcbScene?.layers ?? [];
     return GROUP_ORDER.map((g) => ({
       ...g,
+      // Display top layer first (physical top-to-bottom order), while the
+      // renderer keeps drawing bottom-to-top using each layer's order value.
       layers: layers
         .filter((l) => l.group === g.id)
-        .sort((a, b) => a.order - b.order),
+        .sort((a, b) => b.order - a.order),
     })).filter((g) => g.layers.length > 0);
   });
 
