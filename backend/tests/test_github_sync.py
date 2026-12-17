@@ -222,6 +222,85 @@ def test_sync_publishes_project_changed_event(tmp_path):
     assert any(e["event"] == "github.sync" and e["data"]["folder"] == "demo" for e in events)
 
 
+def test_store_and_remove_github_app_private_key(tmp_path):
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    ).decode()
+
+    with make_client(tmp_path) as client:
+        initial = client.get("/api/github/status").json()["auth"]
+        assert initial["appConfigured"] is False
+        assert initial["storedAppConfigured"] is False
+
+        bad_id = client.post(
+            "/api/github/app",
+            json={"appId": "not-a-number", "installationId": "99", "privateKey": pem},
+        )
+        assert bad_id.status_code == 422
+        bad_key = client.post(
+            "/api/github/app",
+            json={"appId": "123456", "installationId": "99", "privateKey": "not a pem"},
+        )
+        assert bad_key.status_code == 422
+        assert "BEGIN" not in bad_key.text
+
+        saved = client.post(
+            "/api/github/app",
+            json={"appId": "123456", "installationId": "789012", "privateKey": pem},
+        )
+        assert saved.status_code == 200, saved.text
+        assert "PRIVATE KEY" not in saved.text
+        auth = saved.json()["status"]["auth"]
+        assert auth["appConfigured"] is True
+        assert auth["mode"] == "app"
+        assert auth["storedAppConfigured"] is True
+        assert auth["appId"] == "123456"
+        assert auth["appInstallationId"] == "789012"
+        assert auth["appIdSource"] == "stored"
+        assert auth["appKeySource"] == "stored"
+
+        status = client.get("/api/github/status")
+        assert "PRIVATE KEY" not in status.text
+
+        key_path = tmp_path / "github-app.pem"
+        assert key_path.exists()
+        assert key_path.read_text().strip() == pem.strip()
+        assert (key_path.stat().st_mode & 0o777) == 0o600
+
+        # App ID / installation ID can be updated without re-uploading the stored key.
+        updated = client.post(
+            "/api/github/app",
+            json={"appId": "654321", "installationId": "111222"},
+        )
+        assert updated.status_code == 200, updated.text
+        updated_auth = updated.json()["status"]["auth"]
+        assert updated_auth["appId"] == "654321"
+        assert updated_auth["appInstallationId"] == "111222"
+        assert updated_auth["appKeySource"] == "stored"
+        assert key_path.read_text().strip() == pem.strip()
+
+        # Installation ID can be cleared (auto-detect) while keeping the key.
+        cleared_inst = client.post(
+            "/api/github/app",
+            json={"appId": "123456", "privateKey": pem},
+        )
+        assert cleared_inst.status_code == 200
+        assert cleared_inst.json()["status"]["auth"]["appInstallationId"] is None
+
+        removed = client.delete("/api/github/app")
+        assert removed.status_code == 200
+        assert removed.json()["status"]["auth"]["appConfigured"] is False
+        assert removed.json()["status"]["auth"]["storedAppConfigured"] is False
+        assert not key_path.exists()
+
+
 def test_github_app_jwt_builder():
     cryptography = pytest.importorskip("cryptography")
     from cryptography.hazmat.primitives import hashes, serialization

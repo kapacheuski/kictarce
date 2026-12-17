@@ -53,6 +53,34 @@ export async function clearGitHubToken(): Promise<GitHubStatus> {
   return data.status;
 }
 
+export async function setGitHubApp(
+  appId: string,
+  installationId: string,
+  privateKey?: string,
+): Promise<GitHubStatus> {
+  const payload: { appId: string; installationId: string; privateKey?: string } = {
+    appId,
+    installationId,
+  };
+  if (privateKey) payload.privateKey = privateKey;
+  const res = await fetch('/api/github/app', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parse<{ ok: boolean; status: GitHubStatus }>(res);
+  return data.status;
+}
+
+export async function clearGitHubApp(): Promise<GitHubStatus> {
+  const res = await fetch('/api/github/app', {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' },
+  });
+  const data = await parse<{ ok: boolean; status: GitHubStatus }>(res);
+  return data.status;
+}
+
 export async function testGitHubConnection(): Promise<GitHubTestResult> {
   const res = await fetch('/api/github/test', {
     method: 'POST',

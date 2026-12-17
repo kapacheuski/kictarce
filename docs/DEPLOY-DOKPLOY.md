@@ -95,8 +95,13 @@ image includes `git` for Git imports.
    ```
 
    After deploy, open **GitHub** in the viewer top bar to see tracked repos,
-   test the connection, or paste a token. Pushed commits are pulled into the
-   internal projects folder and open viewers refresh automatically.
+   test the connection, or paste a token. GitHub App credentials can also be
+   entered directly in that dialog: enter the numeric App ID (installation ID
+   optional) and upload the downloaded `.pem` file. The key is validated and
+   stored atomically at `/data/github-app.pem` with mode `0600` in the private
+   `kictarce-data` volume; it is never returned by the API or written to
+   `.git/config`. Pushed commits are pulled into the internal projects folder
+   and open viewers refresh automatically.
 
 4. Click **Deploy** (or **Rebuild** if the repository is already connected).
    Dokploy will build the bundled frontend, build the runtime image, and start

@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -14,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +24,7 @@ from urllib.parse import urlparse, urlunparse
 
 from kicad.project import project_summary
 
-from .config import Settings
+from .config import Settings, _normalize_private_key
 from .events import EventHub
 from .service import ProjectManager
 
@@ -404,13 +406,68 @@ class GitHubSyncService:
         self._folder_locks_guard = asyncio.Lock()
 
     # --- GitHub credentials -------------------------------------------
+    def _stored_key_path(self) -> Path:
+        return self.store.db_path.parent / "github-app.pem"
+
+    def _reset_app_cache(self) -> None:
+        with self._app_lock:
+            self._app_token = None
+            self._app_token_expires = 0.0
+            self._app_error = None
+
+    def _app_config(self) -> dict[str, Any]:
+        """Resolve effective GitHub App credentials (stored values override env)."""
+        stored_app_id = self.store.get_setting("github_app_id")
+        stored_install_raw = self.store.get_setting("github_app_installation_id")
+        stored_key_path = self._stored_key_path()
+        stored_key: str | None = None
+        stored_key_readable = False
+        if stored_key_path.exists():
+            try:
+                stored_key = _normalize_private_key(stored_key_path.read_text(encoding="utf-8"))
+                stored_key_readable = bool(stored_key)
+            except OSError:
+                stored_key = None
+
+        if stored_app_id:
+            app_id: str | None = stored_app_id.strip()
+            app_id_source = "stored"
+        else:
+            app_id = self.settings.github_app_id
+            app_id_source = "env" if app_id else None
+
+        if stored_install_raw is not None:
+            installation_id = stored_install_raw.strip() or None
+        else:
+            installation_id = self.settings.github_app_installation_id
+
+        if stored_key_readable:
+            private_key = stored_key
+            key_source = "stored"
+        else:
+            private_key = self.settings.github_app_private_key
+            key_source = "env" if private_key else None
+
+        stored_configured = bool(stored_app_id or stored_key_path.exists())
+        return {
+            "app_id": app_id,
+            "installation_id": installation_id,
+            "private_key": private_key,
+            "app_id_source": app_id_source,
+            "key_source": key_source,
+            "stored_configured": stored_configured,
+            "stored_key_exists": stored_key_path.exists(),
+        }
+
     def app_configured(self) -> bool:
-        return bool(self.settings.github_app_id and self.settings.github_app_private_key)
+        cfg = self._app_config()
+        return bool(cfg["app_id"] and cfg["private_key"])
 
     def auth_info(self) -> dict[str, Any]:
         has_stored = bool(self.store.get_setting("github_token"))
         env_token = bool(self.settings.github_token)
-        app = self.app_configured()
+        cfg = self._app_config()
+        app = bool(cfg["app_id"] and cfg["private_key"])
         if app:
             mode = "app"
         elif has_stored:
@@ -419,33 +476,97 @@ class GitHubSyncService:
             mode = "env_token"
         else:
             mode = "none"
-        app_id_set = bool(self.settings.github_app_id)
-        app_key_set = bool(self.settings.github_app_private_key)
+        app_id_set = bool(cfg["app_id"])
+        app_key_set = bool(cfg["private_key"])
         partial = app_id_set != app_key_set
         hint = None
         if partial:
             if app_id_set and not app_key_set:
-                hint = (
-                    "KICTARCE_GITHUB_APP_ID is set, but KICTARCE_GITHUB_APP_PRIVATE_KEY "
-                    "(or KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH) is missing or unreadable."
-                )
+                hint = "GitHub App ID is set, but the private key is missing. Upload a .pem file (or set the env key)."
             else:
-                hint = (
-                    "KICTARCE_GITHUB_APP_PRIVATE_KEY is set, but KICTARCE_GITHUB_APP_ID is missing."
-                )
+                hint = "A GitHub App private key is stored, but the App ID is missing. Enter the numeric App ID."
         return {
             "configured": mode != "none",
             "mode": mode,
             "appConfigured": app,
             "hasStoredToken": has_stored,
             "envTokenConfigured": env_token,
-            "appInstallationId": self.settings.github_app_installation_id if app else None,
+            "appInstallationId": cfg["installation_id"] if app else None,
+            "appId": cfg["app_id"] if app_id_set else None,
             "lastAppError": self._app_error,
             "appIdConfigured": app_id_set,
             "appPrivateKeyConfigured": app_key_set,
             "partialAppConfig": partial,
             "configHint": hint,
+            "storedAppConfigured": bool(cfg["stored_configured"]),
+            "appIdSource": cfg["app_id_source"],
+            "appKeySource": cfg["key_source"],
         }
+
+    def set_stored_app(
+        self,
+        app_id: str,
+        installation_id: str | None,
+        private_key: str | None,
+    ) -> None:
+        app_id_value = (app_id or "").strip()
+        if not re.fullmatch(r"\d{1,20}", app_id_value):
+            raise ValueError("GitHub App ID must be the numeric App ID from the app's General page")
+        install_value = (installation_id or "").strip()
+        if install_value and not re.fullmatch(r"\d{1,20}", install_value):
+            raise ValueError("Installation ID must be numeric (or leave it blank to auto-detect)")
+        key_path = self._stored_key_path()
+        raw_key = (private_key or "").strip()
+        pem: str | None = None
+        if raw_key:
+            pem = _normalize_private_key(raw_key)
+            if len(pem) > 32768:
+                raise ValueError("Private key file is too large")
+            try:
+                from cryptography.hazmat.primitives import serialization
+                from cryptography.hazmat.primitives.asymmetric import rsa
+            except Exception as exc:  # pragma: no cover
+                raise ValueError("Server is missing cryptography support for private keys") from exc
+            try:
+                key_obj = serialization.load_pem_private_key(pem.encode("utf-8"), password=None)
+            except Exception as exc:
+                raise ValueError(
+                    "Could not read the GitHub App private key. Upload the unencrypted .pem file downloaded from GitHub."
+                ) from exc
+            if not isinstance(key_obj, rsa.RSAPrivateKey):
+                raise ValueError("GitHub App private key must be an RSA key in PEM format")
+        elif not key_path.exists():
+            raise ValueError("Upload the GitHub App private key (.pem) file")
+
+        if pem is not None:
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = key_path.with_name(f".github-app.pem.{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(pem)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(tmp_path, 0o600)
+                os.replace(tmp_path, key_path)
+                os.chmod(key_path, 0o600)
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        self.store.set_setting("github_app_id", app_id_value)
+        self.store.set_setting("github_app_installation_id", install_value)
+        self._reset_app_cache()
+
+    def clear_stored_app(self) -> None:
+        self.store.delete_setting("github_app_id")
+        self.store.delete_setting("github_app_installation_id")
+        try:
+            self._stored_key_path().unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._reset_app_cache()
 
     def set_stored_token(self, token: str | None) -> None:
         if token:
@@ -461,13 +582,14 @@ class GitHubSyncService:
         with self._app_lock:
             if not force and self._app_token and now < self._app_token_expires - 60:
                 return self._app_token
-            app_id = self.settings.github_app_id
-            pem = self.settings.github_app_private_key
+            cfg = self._app_config()
+            app_id = cfg["app_id"]
+            pem = cfg["private_key"]
             if not app_id or not pem:
                 raise RuntimeError("GitHub App credentials are not configured")
             try:
                 jwt = build_app_jwt(app_id, pem)
-                installation_id = self.settings.github_app_installation_id
+                installation_id = cfg["installation_id"]
                 if not installation_id:
                     _, _, installs = _api_request("GET", "/app/installations", jwt)
                     if not isinstance(installs, list) or not installs:

@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import { app } from '../lib/state.svelte';
   import {
+    clearGitHubApp,
     clearGitHubToken,
     fetchGitHubStatus,
+    setGitHubApp,
     setGitHubRepoAutoSync,
     setGitHubToken,
     syncAllGitHub,
@@ -19,6 +21,12 @@
   let notice = $state('');
   let tokenInput = $state('');
   let tokenBusy = $state(false);
+  let appIdInput = $state('');
+  let appInstallInput = $state('');
+  let keyFile = $state<File | null>(null);
+  let keyInput: HTMLInputElement | undefined = $state();
+  let appBusy = $state(false);
+  let appFormInitialized = false;
   let testBusy = $state(false);
   let testResult = $state<GitHubTestResult | null>(null);
   let syncingAll = $state(false);
@@ -29,6 +37,11 @@
     if (!silent) loading = true;
     try {
       status = await fetchGitHubStatus();
+      if (!appFormInitialized && status) {
+        appIdInput = status.auth.appId || '';
+        appInstallInput = status.auth.appInstallationId || '';
+        appFormInitialized = true;
+      }
       if (!silent) error = '';
     } catch (err) {
       if (!silent) error = (err as Error).message;
@@ -70,6 +83,80 @@
     if (!repo.autoSync) return 'idle';
     if (repo.lastChecked) return 'ok';
     return 'warn';
+  }
+
+  function onKeyFileChange(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const selected = input.files?.[0] || null;
+    keyFile = selected;
+    if (selected) {
+      error = '';
+      notice = '';
+    }
+  }
+
+  async function saveApp(e: Event) {
+    e.preventDefault();
+    if (appBusy) return;
+    const appId = appIdInput.trim();
+    if (!/^\d{1,20}$/.test(appId)) {
+      error = 'Enter the numeric GitHub App ID from the app General page.';
+      return;
+    }
+    const installId = appInstallInput.trim();
+    if (installId && !/^\d{1,20}$/.test(installId)) {
+      error = 'Installation ID must be numeric, or leave it blank to auto-detect.';
+      return;
+    }
+    if (!keyFile && !status?.auth.storedAppConfigured) {
+      error = 'Choose the GitHub App private key .pem file.';
+      return;
+    }
+    appBusy = true;
+    error = '';
+    notice = '';
+    testResult = null;
+    try {
+      let pem = '';
+      if (keyFile) {
+        if (keyFile.size > 32768) {
+          throw new Error('Private key file is too large (expected a small .pem file).');
+        }
+        pem = await keyFile.text();
+      }
+      status = await setGitHubApp(appId, installId, pem || undefined);
+      keyFile = null;
+      if (keyInput) keyInput.value = '';
+      appIdInput = status.auth.appId || appId;
+      appInstallInput = status.auth.appInstallationId || '';
+      notice = 'GitHub App credentials saved securely in /data/github-app.pem (mode 0600).';
+      await testConnection();
+    } catch (err) {
+      error = (err as Error).message;
+    } finally {
+      appBusy = false;
+    }
+  }
+
+  async function removeApp() {
+    if (appBusy) return;
+    if (!window.confirm('Remove the stored GitHub App ID and private key from the server?')) return;
+    appBusy = true;
+    error = '';
+    notice = '';
+    testResult = null;
+    try {
+      status = await clearGitHubApp();
+      appIdInput = status.auth.appId || '';
+      appInstallInput = status.auth.appInstallationId || '';
+      keyFile = null;
+      if (keyInput) keyInput.value = '';
+      notice = 'Stored GitHub App credentials removed.';
+    } catch (err) {
+      error = (err as Error).message;
+    } finally {
+      appBusy = false;
+    }
   }
 
   async function saveToken(e: Event) {
@@ -251,6 +338,11 @@
                   {:else}
                     Installation resolved automatically from the app.
                   {/if}
+                  {#if status.auth.appKeySource === 'stored'}
+                    Private key stored securely in <code>/data/github-app.pem</code> (mode 0600).
+                  {:else}
+                    Private key loaded from server environment.
+                  {/if}
                   Installation tokens refresh automatically.
                 </span>
               </div>
@@ -284,6 +376,83 @@
               </div>
             </div>
           {/if}
+
+          <form class="gh-app-form" onsubmit={saveApp}>
+            <div class="gh-subhead">
+              <span>GitHub App credentials</span>
+              <span class="gh-subhead-hint">
+                {#if status?.auth.appKeySource === 'stored'}
+                  Stored on server — upload a new .pem only to replace it
+                {:else}
+                  Recommended for private repositories; stored with 0600 permissions
+                {/if}
+              </span>
+            </div>
+            <div class="gh-app-row">
+              <div class="gh-field">
+                <label for="gh-app-id">App ID</label>
+                <input
+                  id="gh-app-id"
+                  type="text"
+                  inputmode="numeric"
+                  bind:value={appIdInput}
+                  placeholder="123456"
+                  autocomplete="off"
+                  disabled={appBusy}
+                />
+              </div>
+              <div class="gh-field">
+                <label for="gh-app-install">Installation ID <span>optional</span></label>
+                <input
+                  id="gh-app-install"
+                  type="text"
+                  inputmode="numeric"
+                  bind:value={appInstallInput}
+                  placeholder="auto-detect"
+                  autocomplete="off"
+                  disabled={appBusy}
+                />
+              </div>
+              <div class="gh-field gh-key-field">
+                <label for="gh-app-key">Private key (.pem)</label>
+                <div class="gh-key-picker">
+                  <input
+                    bind:this={keyInput}
+                    id="gh-app-key"
+                    type="file"
+                    accept=".pem,.key,application/x-pem-file,text/plain"
+                    onchange={onKeyFileChange}
+                    disabled={appBusy}
+                    hidden
+                  />
+                  <button
+                    type="button"
+                    class="mini-btn gh-key-btn"
+                    onclick={() => keyInput?.click()}
+                    disabled={appBusy}
+                  >
+                    <Icon name="upload" size={12} />
+                    {keyFile ? 'Change .pem' : status?.auth.appKeySource === 'stored' ? 'Replace .pem' : 'Choose .pem'}
+                  </button>
+                  <span class="gh-key-name" title={keyFile?.name || ''}>
+                    {keyFile ? keyFile.name : status?.auth.appKeySource === 'stored' ? 'stored' : 'no file selected'}
+                  </span>
+                </div>
+              </div>
+              <div class="gh-app-actions">
+                <button type="submit" class="mini-btn active" disabled={appBusy}>
+                  {#if appBusy}<span class="spinner small"></span> Saving…{:else}<Icon name="shield" size={12} /> Save App{/if}
+                </button>
+                {#if status?.auth.storedAppConfigured}
+                  <button type="button" class="mini-btn danger" onclick={removeApp} disabled={appBusy}>
+                    Remove stored
+                  </button>
+                {/if}
+              </div>
+            </div>
+          </form>
+
+          <div class="gh-or"><span>or personal access token</span></div>
 
           <div class="gh-conn-row">
             <form class="gh-token-form" onsubmit={saveToken}>
@@ -596,6 +765,110 @@
   .gh-callout span {
     display: block;
   }
+  .gh-app-form {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+  .gh-subhead {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .gh-subhead-hint {
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text-muted);
+  }
+  .gh-app-row {
+    display: grid;
+    grid-template-columns: 0.75fr 0.85fr 1.25fr auto;
+    gap: 8px;
+    align-items: end;
+  }
+  .gh-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .gh-field label {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+  .gh-field label span {
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    opacity: 0.75;
+  }
+  .gh-field input {
+    height: 28px;
+    min-width: 0;
+    font-size: 11px;
+    font-family: var(--mono);
+  }
+  .gh-key-picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .gh-key-btn {
+    height: 28px;
+    padding: 0 8px;
+    flex: 0 0 auto;
+    font-size: 10px;
+  }
+  .gh-key-name {
+    font-family: var(--mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .gh-app-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .gh-app-actions .mini-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 10px;
+    white-space: nowrap;
+  }
+  .gh-or {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 9.5px;
+    color: var(--text-muted);
+  }
+  .gh-or::before,
+  .gh-or::after {
+    content: '';
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--border);
+  }
   .gh-conn-row {
     display: grid;
     grid-template-columns: 1fr auto;
@@ -859,6 +1132,16 @@
     border-width: 1.5px;
   }
   @media (max-width: 700px) {
+    .gh-app-row {
+      grid-template-columns: 1fr 1fr;
+    }
+    .gh-key-field,
+    .gh-app-actions {
+      grid-column: 1 / -1;
+    }
+    .gh-app-actions {
+      flex-direction: row;
+    }
     .gh-conn-row {
       grid-template-columns: 1fr;
     }

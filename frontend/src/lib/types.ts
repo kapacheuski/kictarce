@@ -60,11 +60,15 @@ export interface GitHubAuthInfo {
   hasStoredToken: boolean;
   envTokenConfigured: boolean;
   appInstallationId: string | null;
+  appId?: string | null;
   lastAppError: string | null;
   appIdConfigured?: boolean;
   appPrivateKeyConfigured?: boolean;
   partialAppConfig?: boolean;
   configHint?: string | null;
+  storedAppConfigured?: boolean;
+  appIdSource?: 'stored' | 'env' | null | string;
+  appKeySource?: 'stored' | 'env' | null | string;
 }
 
 export interface GitHubRepo {

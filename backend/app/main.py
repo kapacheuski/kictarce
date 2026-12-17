@@ -502,11 +502,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "hasStoredToken": False,
                 "envTokenConfigured": False,
                 "appInstallationId": None,
+                "appId": None,
                 "lastAppError": None,
                 "appIdConfigured": False,
                 "appPrivateKeyConfigured": False,
                 "partialAppConfig": False,
                 "configHint": None,
+                "storedAppConfigured": False,
+                "appIdSource": None,
+                "appKeySource": None,
             },
             "pollInterval": 0,
             "gitAvailable": shutil.which("git") is not None,
@@ -552,6 +556,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if service is None:
             return error_response(400, "github_unavailable", "Internal projects folder is not configured")
         service.set_stored_token(None)
+        return {"ok": True, "status": service.status()}
+
+    @app.post("/api/github/app")
+    async def github_set_app(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected a JSON object with appId and privateKey")
+        app_id = payload.get("appId")
+        installation_id = payload.get("installationId")
+        private_key = payload.get("privateKey")
+        if not isinstance(app_id, (str, int)):
+            return error_response(400, "bad_request", "appId is required")
+        if private_key is not None and not isinstance(private_key, str):
+            return error_response(400, "bad_request", "privateKey must be a string")
+        if installation_id is not None and not isinstance(installation_id, (str, int)):
+            return error_response(400, "bad_request", "installationId must be a string or number")
+        try:
+            service.set_stored_app(
+                str(app_id),
+                str(installation_id) if installation_id is not None else "",
+                private_key,
+            )
+        except ValueError as exc:
+            return error_response(422, "validation_error", str(exc))
+        return {"ok": True, "status": service.status()}
+
+    @app.delete("/api/github/app")
+    async def github_clear_app(request: Request):
+        guard = _require_admin(request, allow_when_disabled=True)
+        if guard is not None:
+            return guard
+        service = github_service(request)
+        if service is None:
+            return error_response(400, "github_unavailable", "Internal projects folder is not configured")
+        service.clear_stored_app()
         return {"ok": True, "status": service.status()}
 
     @app.post("/api/github/test")

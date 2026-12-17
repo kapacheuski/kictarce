@@ -150,18 +150,25 @@ Connection options (configured as admin):
   Read-only) is enough. The dialog token is stored in `/data/sync.db` (mode
   0600 in the persistent data volume), never returned by the API and never
   stored in `.git/config`.
-- **GitHub App** — set on the server for automatic installation-token refresh:
+- **GitHub App** — automatic installation-token refresh. Create the app in
+  GitHub → Settings → Developer settings → GitHub Apps, disable the webhook,
+  grant **Repository permissions → Contents: Read-only** (Metadata is
+  included), install it on the repository/org, and download a private key.
+  Then upload the `.pem` file in the viewer's **GitHub** dialog together with
+  the numeric App ID (installation ID optional; auto-detected if omitted).
+  KicTarce validates the RSA key, writes it atomically to
+  `/data/github-app.pem` with mode `0600` (inside the private persistent
+  volume, owned by UID `10001`), never returns or logs its contents, and
+  invalidates cached tokens when credentials change. The file can be removed
+  from the same dialog. Server environment variables are still supported:
   ```env
   KICTARCE_GITHUB_APP_ID=123456
-  KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional; auto-detected if omitted
+  KICTARCE_GITHUB_APP_INSTALLATION_ID=789012   # optional
   KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH=/data/github-app.pem
+  # or KICTARCE_GITHUB_APP_PRIVATE_KEY with inline PEM / \n escapes
   ```
-  Create the app in GitHub → Settings → Developer settings → GitHub Apps,
-  disable the webhook, grant **Repository permissions → Contents: Read-only**
-  (Metadata is included), install it on the repository/org, download a private
-  key, and put the PEM file somewhere readable by the container (for example in
-  the `/data` volume). `KICTARCE_GITHUB_APP_PRIVATE_KEY` accepts inline PEM with
-  `\n` escapes as an alternative. When an App is configured it takes priority
+  Credentials saved in the viewer override env-provided App credentials;
+  removing them falls back to env. When an App is configured it takes priority
   over stored/env tokens.
 - **Public repositories** work without any credentials; the viewer uses
   `git ls-remote` over HTTPS to detect updates. Private repositories need one of
