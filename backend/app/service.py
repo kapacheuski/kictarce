@@ -606,16 +606,21 @@ class ProjectManager:
                 if not ref or ref.startswith("#"):
                     continue
                 props = sym.properties
+                flat_props = {
+                    k: str(v.get("value", "") if isinstance(v, dict) else v)
+                    for k, v in props.items()
+                }
                 row = rows.setdefault(
                     ref,
                     {
                         "reference": ref,
-                        "value": props.get("Value", {}).get("value", ""),
-                        "footprint": props.get("Footprint", {}).get("value", ""),
-                        "manufacturer": props.get("Manufacturer", {}).get("value", ""),
-                        "mpn": props.get("MPN", {}).get("value", "") or props.get("PartNumber", {}).get("value", ""),
-                        "description": props.get("Description", {}).get("value", ""),
-                        "datasheet": props.get("Datasheet", {}).get("value", ""),
+                        "value": flat_props.get("Value", ""),
+                        "footprint": flat_props.get("Footprint", ""),
+                        "manufacturer": flat_props.get("Manufacturer", ""),
+                        "mpn": flat_props.get("MPN", "") or flat_props.get("PartNumber", ""),
+                        "description": flat_props.get("Description", ""),
+                        "datasheet": flat_props.get("Datasheet", ""),
+                        "properties": flat_props,
                         "dnp": bool(sym.dnp),
                         "inBom": bool(sym.in_bom),
                         "layer": "",
@@ -630,7 +635,33 @@ class ProjectManager:
                 for ref, row in rows.items():
                     fp = fp_by_ref.get(ref)
                     row["hasFootprint"] = bool(fp)
-                    row["footprint"] = fp.get("libName") if fp else row["footprint"]
+                    fp_props = fp.get("properties") if fp else None
+                    if isinstance(fp_props, dict):
+                        merged = row.setdefault("properties", {})
+                        for key, value in fp_props.items():
+                            text = str(value) if value is not None else ""
+                            if text:
+                                merged[key] = text
+                    merged = row.get("properties", {})
+                    def first_prop(*keys: str) -> str:
+                        for key in keys:
+                            value = str(merged.get(key, "") or "").strip()
+                            if value:
+                                return value
+                        return ""
+                    if merged:
+                        row["value"] = first_prop("Value") or row["value"]
+                        row["manufacturer"] = first_prop(
+                            "Manufacturer", "Manufacturer_Name", "MANUFACTURER", "Manufacrurer", "Manufactorer"
+                        ) or row["manufacturer"]
+                        row["mpn"] = first_prop(
+                            "MPN", "PartNumber", "ManufacturerPN", "Manufacturer_Part_Number",
+                            "SupplyerPartNumber", "SNAPEDA_PN", "DigiKey_Part_Number",
+                            "Mouser Part Number", "MP",
+                        ) or row["mpn"]
+                        row["description"] = first_prop("Description") or row["description"]
+                        row["datasheet"] = first_prop("Datasheet") or row["datasheet"]
+                    row["footprint"] = fp.get("libName") if fp else (row.get("footprint") or first_prop("Footprint"))
                     row["layer"] = fp.get("layer", "") if fp else ""
                     if fp and fp.get("dnp"):
                         row["dnp"] = True

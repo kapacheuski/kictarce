@@ -3,6 +3,7 @@ import { Camera, type Extent } from '../camera';
 import {
   isCirclePad,
   padHitTest,
+  padLocalFillPolys,
   padLocalPoints,
   padRadius,
   padWorldFillPolys,
@@ -44,6 +45,7 @@ export interface ViewportState {
   resolvedTheme: ResolvedTheme;
   highlighted: HighlightEntry[];
   selectedRef: string;
+  selectedRefs?: string[];
   dimStrength: number;
   rulerActive: boolean;
   units: 'mm' | 'mil';
@@ -116,6 +118,11 @@ function textAnchor(justify: string): { ax: number; ay: number } {
 
 function isMirroredJustify(justify: string): boolean {
   return /\bmirror\b/i.test(justify || '');
+}
+
+function selectedRefSet(state: { selectedRef?: string; selectedRefs?: string[] }): Set<string> {
+  const refs = state.selectedRefs && state.selectedRefs.length ? state.selectedRefs : state.selectedRef ? [state.selectedRef] : [];
+  return new Set(refs.filter(Boolean));
 }
 
 /** Mirror is a bottom-view setting; top view is never horizontally flipped. */
@@ -366,15 +373,17 @@ type TextOpts = {
   ax?: number;
   ay?: number;
   rotation?: number;
+  align?: 'left' | 'center' | 'right';
   stroke?: { color: string; width?: number };
 };
 
 function getTextStyle(color: string, opts: TextOpts): TextStyle {
   const font = opts.font || FONT_SANS;
   const weight = opts.weight || '500';
+  const align = opts.align || 'left';
   const strokeColor = opts.stroke?.color;
   const strokeWidth = opts.stroke?.width ?? 3;
-  const styleKey = `${font}|${weight}|${color}|${strokeColor ?? ''}|${strokeColor ? strokeWidth : ''}`;
+  const styleKey = `${font}|${weight}|${color}|${strokeColor ?? ''}|${strokeColor ? strokeWidth : ''}|${align}`;
   let style = textStyleCache.get(styleKey);
   if (!style) {
     style = new TextStyle({
@@ -382,7 +391,7 @@ function getTextStyle(color: string, opts: TextOpts): TextStyle {
       fontSize: TEXT_BASE_PX,
       fill: color,
       fontWeight: weight as any,
-      align: 'left',
+      align,
       ...(opts.stroke
         ? {
             stroke: {
@@ -424,6 +433,152 @@ function makeText(text: string, sizeMm: number, color: string, opts: TextOpts = 
   const t = new Text({ text, style });
   detachStyleListener(t);
   return configureText(t, text, sizeMm, color, opts);
+}
+
+// --- selection pad-label fitting -----------------------------------------
+
+/** Keep text comfortably inside the pad outline instead of touching its edge. */
+const PAD_LABEL_INSET = 0.86;
+
+type PadLabelMetrics = {
+  baseW: number;
+  charStep: number;
+  baseH: number;
+  lineStep: number;
+};
+
+let padLabelMetrics: PadLabelMetrics | null = null;
+
+/** Measure the monospace label font once at sizeMm=1 (world units). */
+function monoPadLabelMetrics(): PadLabelMetrics {
+  if (padLabelMetrics) return padLabelMetrics;
+  const opts: TextOpts = {
+    font: FONT_MONO,
+    weight: '700',
+    align: 'center',
+    ax: 0.5,
+    ay: 0.5,
+    stroke: { color: '#000000', width: 2.5 },
+  };
+  const one = makeText('M', 1, '#ffffff', opts);
+  const ten = makeText('MMMMMMMMMM', 1, '#ffffff', opts);
+  const two = makeText('M\nM', 1, '#ffffff', opts);
+  padLabelMetrics = {
+    baseW: one.width,
+    charStep: Math.max(0, (ten.width - one.width) / 9),
+    baseH: one.height,
+    lineStep: Math.max(0, two.height - one.height),
+  };
+  one.destroy();
+  ten.destroy();
+  two.destroy();
+  return padLabelMetrics;
+}
+
+function balancedLabelLines(text: string, lineCount: number): string[] {
+  const clean = text.trim();
+  if (lineCount <= 1 || !clean) return [clean];
+  const lines: string[] = [];
+  let pos = 0;
+  for (let i = 0; i < lineCount && pos < clean.length; i++) {
+    const remainingLines = lineCount - i;
+    const size = Math.ceil((clean.length - pos) / remainingLines);
+    const line = clean.slice(pos, pos + size).trim();
+    if (line) lines.push(line);
+    pos += size;
+  }
+  return lines.length ? lines : [clean];
+}
+
+function padContainsLocalPoint(
+  pad: PcbPad,
+  polys: number[][][],
+  x: number,
+  y: number,
+): boolean {
+  if (isCirclePad(pad)) {
+    const r = Math.max(pad.w, pad.h) / 2;
+    return x * x + y * y <= r * r;
+  }
+  for (const poly of polys) {
+    if (pointInPolygon(x, y, poly)) return true;
+  }
+  return false;
+}
+
+function padFitsTextRect(
+  pad: PcbPad,
+  polys: number[][][],
+  halfW: number,
+  halfH: number,
+): boolean {
+  const pts: [number, number][] = [
+    [-halfW, -halfH],
+    [halfW, -halfH],
+    [halfW, halfH],
+    [-halfW, halfH],
+    [0, -halfH],
+    [0, halfH],
+    [-halfW, 0],
+    [halfW, 0],
+    [-halfW * 0.5, -halfH],
+    [halfW * 0.5, -halfH],
+    [-halfW * 0.5, halfH],
+    [halfW * 0.5, halfH],
+  ];
+  for (const [x, y] of pts) {
+    if (!padContainsLocalPoint(pad, polys, x, y)) return false;
+  }
+  return true;
+}
+
+/** Largest text scale whose centred rectangle stays inside the pad outline. */
+function fitTextScaleInPad(
+  pad: PcbPad,
+  polys: number[][][],
+  textW: number,
+  textH: number,
+): number {
+  if (!(textW > 0) || !(textH > 0) || pad.w <= 0 || pad.h <= 0) return 0;
+  const fits = (scale: number) => {
+    const k = scale / PAD_LABEL_INSET;
+    return padFitsTextRect(pad, polys, (textW * k) / 2, (textH * k) / 2);
+  };
+  if (!fits(0)) return 0;
+  let lo = 0;
+  let hi = (Math.max(pad.w, pad.h) / Math.min(textW, textH)) * 1.5;
+  while (fits(hi) && hi < 1e6) hi *= 2;
+  for (let i = 0; i < 18; i++) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Pick the line wrapping that allows the largest label inside this pad. */
+function choosePadLabelLines(label: string, pad: PcbPad, polys: number[][][]): string[] {
+  const metrics = monoPadLabelMetrics();
+  const text = label.trim();
+  const maxCandidates = Math.min(Math.max(1, text.length), 8);
+  let bestLines: string[] = [text];
+  let bestScale = -1;
+  const seen = new Set<string>();
+  for (let count = 1; count <= maxCandidates; count++) {
+    const lines = balancedLabelLines(text, count);
+    const key = lines.join('\n');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const maxChars = Math.max(...lines.map((l) => l.length), 1);
+    const w = metrics.baseW + (maxChars - 1) * metrics.charStep;
+    const h = metrics.baseH + (lines.length - 1) * metrics.lineStep;
+    const scale = fitTextScaleInPad(pad, polys, w, h);
+    if (scale > bestScale) {
+      bestScale = scale;
+      bestLines = lines;
+    }
+  }
+  return bestLines;
 }
 
 function colorAlpha(css: string | undefined | null, fallback = 0xffffff): { color: number; alpha: number } {
@@ -2048,10 +2203,11 @@ export class SceneViewport {
 
   /** Inputs of the component-selection overlay only. */
   private selectionSignature(state: ViewportState): string {
-    if (!state.selectedRef) return 'none';
+    const refs = [...selectedRefSet(state)].sort().join(',');
+    if (!refs) return 'none';
     if (this.kind === 'schematic') {
       const hasHl = state.highlighted.some((h) => h.schId != null);
-      return `${state.selectedRef}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${this.schematicAppearanceSignature(state.schematicAppearance)}`;
+      return `${refs}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${this.schematicAppearanceSignature(state.schematicAppearance)}`;
     }
     const hasHl = state.highlighted.some((h) => h.pcbId != null);
     const app = state.pcbAppearance;
@@ -2059,7 +2215,7 @@ export class SceneViewport {
     const filters = f
       ? `${f.references ? 1 : 0}${f.values ? 1 : 0}${f.footprintText ? 1 : 0}${f.hiddenText ? 1 : 0}`
       : '';
-    return `${state.selectedRef}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${app?.activeSide || ''}|${app?.activeLayer || ''}|${this.pcbLayerVisibilitySig(state, true)}|${filters}`;
+    return `${refs}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${app?.activeSide || ''}|${app?.activeLayer || ''}|${this.pcbLayerVisibilitySig(state, true)}|${filters}`;
   }
 
   /** Release every per-scene index so an old board/sheet can be collected. */
@@ -2867,20 +3023,21 @@ export class SceneViewport {
     const state = this.lastState;
     const theme = state.theme;
     this.clearRoot(this.selectionRoot);
-    if (!state.selectedRef) return;
+    const refs = selectedRefSet(state);
+    if (!refs.size) return;
     const overlay = new Graphics();
     const overlayTexts = new Container();
     this.selectionRoot.addChild(overlay, overlayTexts);
     const hasHighlight = state.highlighted.some((h) => h.schId != null);
-    const selectedSymbols = scene.symbols.filter((sym) => sym.ref && sym.ref === state.selectedRef);
-    // Component focus (BOM/probe): redraw the selected symbol bright above the
-    // dim veil so everything else is dimmed while the part stays readable.
+    const selectedSymbols = scene.symbols.filter((sym) => sym.ref && refs.has(sym.ref));
+    // Component focus (BOM/probe): redraw selected symbols bright above the
+    // dim veil so everything else is dimmed while the parts stay readable.
     if (!hasHighlight) {
       for (const sym of selectedSymbols) {
         this.drawSchematicSymbol(overlay, overlayTexts, sym, theme, 1, state.schematicAppearance);
       }
     }
-    // Selection outline around symbols matching selectedRef.
+    // Selection outline around symbols matching selected refs.
     const color = hexToNum(theme.selection);
     for (const sym of selectedSymbols) {
       const b = sym.bbox;
@@ -3892,14 +4049,18 @@ export class SceneViewport {
     const scene = this.scene;
     const theme = state.theme;
     this.clearRoot(this.selectionRoot);
-    if (!state.selectedRef) return;
+    const refs = selectedRefSet(state);
+    if (!refs.size) return;
+    const selectedRefs = [...refs];
     const overlay = new Graphics();
     const overlayTexts = new Container();
     this.selectionRoot.addChild(overlay, overlayTexts);
     const hasHighlight = state.highlighted.some((h) => h.pcbId != null);
-    const fp = this.footprintByRef.get(state.selectedRef);
-    const selPads = this.padsByFootprint.get(state.selectedRef) || [];
-    const hasComponentSelection = !!fp || selPads.length > 0;
+    const selectedFootprints = selectedRefs
+      .map((ref) => this.footprintByRef.get(ref))
+      .filter((fp): fp is PcbFootprint => !!fp);
+    const selPads = selectedRefs.flatMap((ref) => this.padsByFootprint.get(ref) || []);
+    const hasComponentSelection = selectedFootprints.length > 0 || selPads.length > 0;
     const visibleLayers = this.pcbVisibleLayers(scene, state);
     const color = hexToNum(theme.selection);
     const layerColorHex = (tech: string): string =>
@@ -3911,9 +4072,10 @@ export class SceneViewport {
     // redraw this footprint's own graphics, texts and pads bright above the
     // veil so the selected part stays at full brightness.
     if (!hasHighlight && hasComponentSelection) {
-      const fpId = fp?.id;
-      if (fpId) {
-        for (const gr of this.graphicsByFootprint.get(fpId) || []) {
+      for (const fp of selectedFootprints) {
+        const fpId = fp.id;
+        if (fpId) {
+          for (const gr of this.graphicsByFootprint.get(fpId) || []) {
           if (!visibleLayers.has(gr.layer) || gr.points.length < 2) continue;
           const c = hexToNum(layerColorHex(gr.layer));
           if (gr.fill) overlay.poly(gr.points.flatMap((p) => [p[0], p[1]]), true).fill({ color: c, alpha: 1 });
@@ -3964,6 +4126,7 @@ export class SceneViewport {
           }
         }
       }
+      }
       const holeColor = hexToNum(theme.canvasBg);
       for (const pad of selPads) {
         const visiblePadLayers = pad.layers
@@ -4005,34 +4168,66 @@ export class SceneViewport {
         }
       }
     }
-    let minx = Infinity;
-    let miny = Infinity;
-    let maxx = -Infinity;
-    let maxy = -Infinity;
-    if (fp?.bbox) {
-      minx = fp.bbox.x;
-      miny = fp.bbox.y;
-      maxx = fp.bbox.x + fp.bbox.w;
-      maxy = fp.bbox.y + fp.bbox.h;
-    } else if (selPads.length) {
-      for (const p of selPads) {
-        const rad = padRadius(p);
-        minx = Math.min(minx, p.x - rad);
-        miny = Math.min(miny, p.y - rad);
-        maxx = Math.max(maxx, p.x + rad);
-        maxy = Math.max(maxy, p.y + rad);
+    for (const ref of selectedRefs) {
+      const fp = this.footprintByRef.get(ref);
+      const pads = this.padsByFootprint.get(ref) || [];
+      let minx = Infinity;
+      let miny = Infinity;
+      let maxx = -Infinity;
+      let maxy = -Infinity;
+      if (fp?.bbox) {
+        minx = fp.bbox.x;
+        miny = fp.bbox.y;
+        maxx = fp.bbox.x + fp.bbox.w;
+        maxy = fp.bbox.y + fp.bbox.h;
+      } else if (pads.length) {
+        for (const p of pads) {
+          const rad = padRadius(p);
+          minx = Math.min(minx, p.x - rad);
+          miny = Math.min(miny, p.y - rad);
+          maxx = Math.max(maxx, p.x + rad);
+          maxy = Math.max(maxy, p.y + rad);
+        }
+      } else if (fp) {
+        minx = fp.x - 2;
+        miny = fp.y - 2;
+        maxx = fp.x + 2;
+        maxy = fp.y + 2;
       }
-    } else if (fp) {
-      minx = fp.x - 2;
-      miny = fp.y - 2;
-      maxx = fp.x + 2;
-      maxy = fp.y + 2;
+      if (minx !== Infinity) {
+        const pad = 0.35;
+        overlay
+          .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7)
+          .stroke({ width: 0.12, color, alpha: 1 });
+      }
     }
-    if (minx !== Infinity) {
-      const pad = 0.35;
-      overlay
-        .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7)
-        .stroke({ width: 0.12, color, alpha: 1 });
+
+    // Show "pin number: connected net" inside every pad of the selected
+    // component(s). Wrap/shrink each label just enough to fit its own pad.
+    for (const pad of selPads) {
+      if (!pad.number) continue;
+      if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+      const label = `${pad.number}: ${pad.netName || '—'}`;
+      const polys = padLocalFillPolys(pad).filter((p) => p.length >= 3);
+      const lines = choosePadLabelLines(label, pad, polys);
+      const rotation = -(((pad.angle || 0) * Math.PI) / 180);
+      const t = makeText(lines.join('\n'), 1, theme.text, {
+        font: FONT_MONO,
+        weight: '700',
+        ax: 0.5,
+        ay: 0.5,
+        rotation,
+        align: 'center',
+        stroke: { color: theme.canvasBg, width: 2.5 },
+      });
+      const fit = fitTextScaleInPad(pad, polys, t.width, t.height);
+      if (!(fit > 0)) {
+        t.destroy();
+        continue;
+      }
+      t.scale.set(fit * TEXT_SIZE_RATIO, fit * TEXT_SIZE_RATIO);
+      t.position.set(pad.x, pad.y);
+      overlayTexts.addChild(t);
     }
   }
 
@@ -4060,9 +4255,10 @@ export class SceneViewport {
     let overlayDirty = false;
     if (this.scene.kind === 'schematic') {
       const scene = this.scene;
+      const refs = selectedRefSet(state);
       const hasHighlight = state.highlighted.some((h) => h.schId != null);
       const hasComponentSelection =
-        !!state.selectedRef && scene.symbols.some((sym) => sym.ref && sym.ref === state.selectedRef);
+        refs.size > 0 && scene.symbols.some((sym) => sym.ref && refs.has(sym.ref));
       if (this.setDim(hasHighlight || hasComponentSelection)) overlayDirty = true;
       const hSig = this.highlightSignature(state);
       if (forceOverlay || hSig !== this.highlightSig) {
@@ -4082,10 +4278,12 @@ export class SceneViewport {
       if (!appearance) return;
       if (this.applyPcbAppearance(scene, appearance, state.theme)) baseDirty = true;
       const hasHighlight = state.highlighted.some((h) => h.pcbId != null);
+      const selected = selectedRefSet(state);
       const hasComponentSelection =
-        !!state.selectedRef &&
-        (this.footprintByRef.has(state.selectedRef) ||
-          (this.padsByFootprint.get(state.selectedRef)?.length ?? 0) > 0);
+        selected.size > 0 &&
+        [...selected].some(
+          (ref) => this.footprintByRef.has(ref) || (this.padsByFootprint.get(ref)?.length ?? 0) > 0,
+        );
       if (this.setDim(hasHighlight || hasComponentSelection)) overlayDirty = true;
       const hSig = this.highlightSignature(state);
       if (forceOverlay || hSig !== this.highlightSig) {
@@ -4402,11 +4600,31 @@ export class SceneViewport {
 
   // --- fit helpers ----------------------------------------------------
   fitToRef(ref: string): void {
-    if (!this.scene || !ref) return;
-    const bb = this.refBBoxes.get(ref);
-    if (!bb) return;
-    const [minx, miny, maxx, maxy] = bb;
-    this.camera.fit({ x: minx, y: miny, w: Math.max(4, maxx - minx), h: Math.max(4, maxy - miny) }, this.width, this.height, 70);
+    if (ref) this.fitToRefs([ref]);
+  }
+
+  /** Zoom to fit one or several selected components. */
+  fitToRefs(refs: string[]): void {
+    if (!this.scene || !refs.length) return;
+    let minx = Infinity;
+    let miny = Infinity;
+    let maxx = -Infinity;
+    let maxy = -Infinity;
+    for (const ref of refs) {
+      const bb = this.refBBoxes.get(ref);
+      if (!bb) continue;
+      minx = Math.min(minx, bb[0]);
+      miny = Math.min(miny, bb[1]);
+      maxx = Math.max(maxx, bb[2]);
+      maxy = Math.max(maxy, bb[3]);
+    }
+    if (minx === Infinity) return;
+    this.camera.fit(
+      { x: minx, y: miny, w: Math.max(4, maxx - minx), h: Math.max(4, maxy - miny) },
+      this.width,
+      this.height,
+      70,
+    );
     this.autoFit = false;
     cameraCache.set(this.sceneKey, this.camera.clone());
     this.applyCamera();

@@ -31,9 +31,15 @@ export type PdfTheme = 'light' | 'dark';
 export interface PdfExportState {
   highlighted: HighlightEntry[];
   selectedRef: string;
+  selectedRefs?: string[];
   dimStrength: number;
   pcbAppearance?: PcbAppearance;
   schematicAppearance?: SchematicAppearance;
+}
+
+function pdfSelectedRefSet(state: PdfExportState): Set<string> {
+  const refs = state.selectedRefs && state.selectedRefs.length ? state.selectedRefs : state.selectedRef ? [state.selectedRef] : [];
+  return new Set(refs.filter(Boolean));
 }
 
 function fmt(n: number, digits = 3): string {
@@ -740,9 +746,10 @@ function drawSchematicOverlay(
       }
     }
   }
-  if (state.selectedRef) {
+  const selected = pdfSelectedRefSet(state);
+  if (selected.size) {
     for (const sym of scene.symbols) {
-      if (!sym.ref || sym.ref !== state.selectedRef) continue;
+      if (!sym.ref || !selected.has(sym.ref)) continue;
       const b = sym.bbox;
       const pad = 0.8;
       g.strokeRoundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0, theme.selection, 0.06);
@@ -1310,35 +1317,38 @@ function renderPcb(
       }
     }
   }
-  if (state.selectedRef) {
-    const fp = scene.footprints.find((f) => f.ref === state.selectedRef);
-    const pads = scene.pads.filter((p) => p.ref === state.selectedRef);
-    let minx = Infinity;
-    let miny = Infinity;
-    let maxx = -Infinity;
-    let maxy = -Infinity;
-    if (fp?.bbox) {
-      minx = fp.bbox.x;
-      miny = fp.bbox.y;
-      maxx = fp.bbox.x + fp.bbox.w;
-      maxy = fp.bbox.y + fp.bbox.h;
-    } else if (pads.length) {
-      for (const p of pads) {
-        const rad = Math.hypot(p.w / 2, p.h / 2);
-        minx = Math.min(minx, p.x - rad);
-        miny = Math.min(miny, p.y - rad);
-        maxx = Math.max(maxx, p.x + rad);
-        maxy = Math.max(maxy, p.y + rad);
+  const selected = pdfSelectedRefSet(state);
+  if (selected.size) {
+    for (const ref of selected) {
+      const fp = scene.footprints.find((f) => f.ref === ref);
+      const pads = scene.pads.filter((p) => p.ref === ref);
+      let minx = Infinity;
+      let miny = Infinity;
+      let maxx = -Infinity;
+      let maxy = -Infinity;
+      if (fp?.bbox) {
+        minx = fp.bbox.x;
+        miny = fp.bbox.y;
+        maxx = fp.bbox.x + fp.bbox.w;
+        maxy = fp.bbox.y + fp.bbox.h;
+      } else if (pads.length) {
+        for (const p of pads) {
+          const rad = Math.hypot(p.w / 2, p.h / 2);
+          minx = Math.min(minx, p.x - rad);
+          miny = Math.min(miny, p.y - rad);
+          maxx = Math.max(maxx, p.x + rad);
+          maxy = Math.max(maxy, p.y + rad);
+        }
+      } else if (fp) {
+        minx = fp.x - 2;
+        miny = fp.y - 2;
+        maxx = fp.x + 2;
+        maxy = fp.y + 2;
       }
-    } else if (fp) {
-      minx = fp.x - 2;
-      miny = fp.y - 2;
-      maxx = fp.x + 2;
-      maxy = fp.y + 2;
-    }
-    if (minx !== Infinity) {
-      const pad = 0.35;
-      g.strokeRoundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7, theme.selection, 0.12);
+      if (minx !== Infinity) {
+        const pad = 0.35;
+        g.strokeRoundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7, theme.selection, 0.12);
+      }
     }
   }
 }

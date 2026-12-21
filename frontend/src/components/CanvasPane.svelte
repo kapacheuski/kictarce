@@ -79,6 +79,7 @@
       resolvedTheme: app.resolvedTheme,
       highlighted: app.highlighted.map((h) => ({ ...h })),
       selectedRef: app.selectedRef,
+      selectedRefs: [...app.selectedRefs],
       dimStrength: app.dimStrength,
       rulerActive: app.rulerMode,
       units: app.units,
@@ -120,8 +121,8 @@
     if (!initialized || !viewport) return;
     if (!app.revealOther || app.viewMode !== 'split' || app.activePane === kind) return;
     const hl = app.highlighted;
-    const ref = app.selectedRef;
-    const signature = JSON.stringify(hl.map((h) => [h.key, h.schId, h.pcbId])) + '|' + ref;
+    const refs = [...app.selectedRefs];
+    const signature = JSON.stringify(hl.map((h) => [h.key, h.schId, h.pcbId])) + '|' + refs.join(',');
     if (signature === lastRevealKey) return;
     lastRevealKey = signature;
     const ids = new Set<number>();
@@ -130,7 +131,7 @@
       if (id != null) ids.add(id);
     }
     if (ids.size) viewport.fitToNetIds(ids);
-    else if (ref) viewport.fitToRef(ref);
+    else if (refs.length) viewport.fitToRefs(refs);
   });
 
   /** Panes stay mounted while hidden; global shortcuts only act on visible ones. */
@@ -156,8 +157,11 @@
   }
 
   function handleRevealRef(e: Event) {
-    const ref = (e as CustomEvent).detail?.ref as string | undefined;
-    if (ref && viewport && paneShown()) viewport.fitToRef(ref);
+    const detail = (e as CustomEvent).detail as { ref?: string; refs?: string[] } | undefined;
+    if (!viewport || !paneShown()) return;
+    const refs = detail?.refs?.filter(Boolean) ?? [];
+    if (refs.length > 1) viewport.fitToRefs(refs);
+    else if (detail?.ref || refs[0]) viewport.fitToRef(detail?.ref || refs[0]);
   }
 
   function exportFilename(): string {
@@ -188,6 +192,7 @@
         {
           highlighted: snapshot.highlighted,
           selectedRef: snapshot.selectedRef,
+          selectedRefs: snapshot.selectedRefs,
           dimStrength: snapshot.dimStrength,
           pcbAppearance: snapshot.pcbAppearance,
           schematicAppearance: snapshot.schematicAppearance,

@@ -144,9 +144,19 @@ export class AppState {
 
   // interaction
   highlighted = $state<HighlightEntry[]>([]);
-  selectedRef = $state('');
+  selectedRefs = $state<string[]>([]);
+  /** Primary selected reference (kept in sync with selectedRefs for single selection). */
+  get selectedRef(): string {
+    return this.selectedRefs[0] || '';
+  }
+  set selectedRef(value: string) {
+    this.selectedRefs = value ? [value] : [];
+  }
   selection = $state<SelectionInfo | null>(null);
   hover = $state<HoverInfo | null>(null);
+  bomGroupByPart = $state(false);
+  /** null = automatic default fields; array = explicit selected field names (may be empty). */
+  bomPartFields = $state<string[] | null>(null);
   units = $state<'mm' | 'mil'>('mm');
   probeMode = $state<'net' | 'component'>('net');
   rulerMode = $state(false);
@@ -331,7 +341,7 @@ export class AppState {
     this.bom = null;
     this.stackup = null;
     this.highlighted = [];
-    this.selectedRef = '';
+    this.selectedRefs = [];
     this.selection = null;
     this.sheetId = '';
     this.revision = '';
@@ -1401,6 +1411,22 @@ export class AppState {
     if (this.highlighted.length) {
       this.highlighted = [];
     }
+    this.syncUrl();
+  }
+
+  /** Select one component or a whole group of components (primary is shown in Inspector). */
+  selectRefs(refs: string[], primary?: string): void {
+    const unique = [...new Set(refs.filter(Boolean))];
+    if (!unique.length) {
+      this.selectedRefs = [];
+      this.selection = null;
+      this.syncUrl();
+      return;
+    }
+    const first = primary && unique.includes(primary) ? primary : unique[0];
+    this.selectFootprintByRef(first);
+    this.selectedRefs = [first, ...unique.filter((ref) => ref !== first)];
+    if (this.highlighted.length) this.highlighted = [];
     this.syncUrl();
   }
 

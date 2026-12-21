@@ -49,9 +49,16 @@
     {/if}
   </div>
   <div class="status-item">
-    {#if app.selectedRef}
-      <span class="status-pill active" title="Selected reference">
-        {app.selectedRef}
+    {#if app.selectedRefs.length}
+      <span
+        class="status-pill active"
+        title={app.selectedRefs.length > 1 ? `Selected (${app.selectedRefs.length}): ${app.selectedRefs.join(', ')}` : 'Selected reference'}
+      >
+        {#if app.selectedRefs.length > 1}
+          {app.selectedRefs[0]} +{app.selectedRefs.length - 1}
+        {:else}
+          {app.selectedRefs[0]}
+        {/if}
       </span>
     {/if}
     {#if app.highlighted.length}

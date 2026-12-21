@@ -589,6 +589,8 @@ export interface BomRow {
   mpn: string;
   description: string;
   datasheet: string;
+  /** All merged schematic symbol + PCB footprint properties (values only). */
+  properties?: Record<string, string>;
   dnp: boolean;
   inBom: boolean;
   layer?: string;
