@@ -101,9 +101,11 @@ def build_link_map(project: ProjectData, pcb_scene: dict[str, Any] | None) -> di
             used_pcb.add(p["id"])
 
     # Normalized-name matching: KiCad revisions sometimes differ by a leading
-    # slash on local/global nets (e.g. "/C1H" vs "C1H").
+    # slash on local/global nets (e.g. "/C1H" vs "C1H"), and older boards
+    # escape '/' in pin-derived names as "{slash}" ("Net-(U1-EN{slash}UVLO)")
+    # where the schematic side (KiCad 10 naming) keeps '/'.
     def norm_name(name: str) -> str:
-        return name.strip().lstrip("/").lower()
+        return name.replace("{slash}", "/").strip().lstrip("/").lower()
 
     used_pcb_norm = {norm_name(p["name"]) for p in pcb_nets if p["id"] in used_pcb}
     sch_norm_groups: dict[str, list[dict]] = {}
@@ -129,32 +131,46 @@ def build_link_map(project: ProjectData, pcb_scene: dict[str, Any] | None) -> di
             used_pcb.add(pn["id"])
 
     # Pin-signature matching for unmatched nets (renamed nets between sch/pcb).
+    # Candidate board nets are found through a pad -> board net index, so the
+    # cost is proportional to the pins involved, not sch nets x board nets.
+    pcb_by_id: dict[int, dict[str, Any]] = {}
+    for p in pcb_nets:
+        pcb_by_id.setdefault(p["id"], p)
+    pad_to_pcb: dict[tuple[str, str], set[int]] = {}
+    for pid, ps in pcb_net_pins.items():
+        for pad in ps:
+            pad_to_pcb.setdefault(pad, set()).add(pid)
     unmatched_sch = [n for n in sch_nets if n["id"] not in matched_sch and sch_pin_sets.get(n["id"])]
     candidates: list[tuple[float, int, int, set[tuple[str, str]]]] = []
     for sn in unmatched_sch:
         ss = sch_pin_sets[sn["id"]]
-        if len(ss) < 2:
-            continue
-        for pn in pcb_nets:
-            if pn["id"] in used_pcb:
+        pids: set[int] = set()
+        for pad in ss:
+            pids |= pad_to_pcb.get(pad, set())
+        for pid in sorted(pids):
+            if pid in used_pcb or pid not in pcb_by_id:
                 continue
-            ps = pcb_net_pins.get(pn["id"], set())
-            if len(ps) < 2:
-                continue
+            ps = pcb_net_pins.get(pid, set())
             inter = ss & ps
             if not inter:
+                continue
+            if len(ss) == 1 or len(ps) == 1:
+                # Single-pin nets (e.g. "unconnected-(...)" vs an older
+                # "Net-(...)" name) match only when the pin sets are equal.
+                if ss == ps:
+                    candidates.append((1.0, sn["id"], pid, inter))
                 continue
             ratio = len(inter) / max(len(ss), len(ps))
             union = len(ss | ps)
             jaccard = len(inter) / union if union else 0.0
             if len(inter) >= 2 and (ratio >= 0.75 or jaccard >= 0.6):
-                candidates.append((len(inter) + jaccard, sn["id"], pn["id"], inter))
+                candidates.append((len(inter) + jaccard, sn["id"], pid, inter))
     candidates.sort(reverse=True)
     used_sch_pin: set[int] = set()
     for _score, sid, pid, inter in candidates:
         if sid in used_sch_pin or pid in used_pcb or sid in matched_sch:
             continue
-        pn = next((x for x in pcb_nets if x["id"] == pid), None)
+        pn = pcb_by_id.get(pid)
         if not pn:
             continue
         matched_sch[sid] = {
