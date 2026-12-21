@@ -184,6 +184,11 @@ export interface SymbolPin {
   showNumber: boolean;
   net: number | null;
   netName: string | null;
+  /**
+   * KiCad pin graphic style: line, inverted, clock, inverted_clock,
+   * input_low, clock_low, output_low, edge_clock_high, non_logic.
+   */
+  shape?: string;
 }
 
 export interface SchematicSymbol {
@@ -273,6 +278,16 @@ export interface SchematicSheet {
   pins: SheetPin[];
 }
 
+/** KiCad bus entry: a stub from (x, y) to (x + dx, y + dy). */
+export interface SchematicBusEntry {
+  uuid: string;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  width: number;
+}
+
 export interface SchematicNoConnect {
   id: string;
   x: number;
@@ -319,6 +334,7 @@ export interface SchematicScene {
   extent: Extent;
   symbols: SchematicSymbol[];
   wires: SchematicWire[];
+  busEntries?: SchematicBusEntry[];
   labels: SchematicLabel[];
   junctions: SchematicJunction[];
   sheets: SchematicSheet[];
@@ -372,6 +388,8 @@ export interface PcbVia {
   layers: string[];
   net: number | null;
   netName: string | null;
+  /** KiCad via type (through, blind, buried, micro). */
+  viaType?: string;
 }
 
 export interface PcbZone {
@@ -383,6 +401,8 @@ export interface PcbZone {
   holes?: number[][][];
   outlineOnly?: boolean;
   teardrop?: boolean;
+  /** Rule area / keepout: drawn as outline + hatch, never as copper. */
+  keepout?: boolean;
 }
 
 export interface PcbZoneOutline {
@@ -412,6 +432,11 @@ export interface PcbPad {
   drill: { w: number; h: number; oval: boolean } | null;
   roundrectRatio: number;
   pinFunction: string;
+  /**
+   * Pad-local polygons (same frame as w/h, before pad rotation) for custom,
+   * chamfered and trapezoid pads.
+   */
+  polygons?: number[][][];
 }
 
 export interface PcbFootprint {

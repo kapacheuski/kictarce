@@ -167,6 +167,13 @@ export class AppState {
   updateCounter = $state(0);
 
   private _loadSeq = 0;
+  /** Incremented per sheet request (loadSheet / reloadFromDisk). */
+  private _sheetSeq = 0;
+  /** Incremented per BOM / stackup request. */
+  private _bomSeq = 0;
+  private _stackupSeq = 0;
+  private _persistTimer: number | null = null;
+  private _persistProjectId = '';
   private _eventSource: EventSource | null = null;
   private _reloadTimer: number | null = null;
   private _toastTimer: number | null = null;
@@ -311,6 +318,8 @@ export class AppState {
 
   async openProject(projectId: string, opts: { fromUrl?: boolean } = {}): Promise<void> {
     const seq = ++this._loadSeq;
+    // Write any pending (debounced) appearance before switching projects.
+    this.flushPersistAppearance();
     this.projectId = projectId;
     this.initSchematicAppearance();
     this.loadingProject = true;
@@ -428,19 +437,23 @@ export class AppState {
     if (!this.projectId) return;
     this.saving = true;
     const seq = this._loadSeq;
+    const projectId = this.projectId;
     try {
-      const project = await fetchProject(this.projectId);
-      if (seq !== this._loadSeq) return;
+      const project = await fetchProject(projectId);
+      if (seq !== this._loadSeq || projectId !== this.projectId) return;
       this.project = project;
       this.revision = project.rev || project.revision;
       const sheet = this.sheetId || project.sheets.find((s) => s.root)?.id || project.sheets[0]?.id || '';
+      // Claim the sheet slot so an in-flight loadSheet cannot overwrite the
+      // reloaded scene, and a newer loadSheet supersedes this reload's sheet.
+      const sheetSeq = ++this._sheetSeq;
       const [sch, pcb, lm] = await Promise.allSettled([
-        fetchSchematicScene(this.projectId, sheet),
-        project.board ? fetchPcbScene(this.projectId) : Promise.resolve(null),
-        fetchLinkMap(this.projectId),
+        fetchSchematicScene(projectId, sheet),
+        project.board ? fetchPcbScene(projectId) : Promise.resolve(null),
+        fetchLinkMap(projectId),
       ]);
-      if (seq !== this._loadSeq) return;
-      if (sch.status === 'fulfilled') {
+      if (seq !== this._loadSeq || projectId !== this.projectId) return;
+      if (sch.status === 'fulfilled' && sheetSeq === this._sheetSeq && this.sheetId === sheet) {
         this.schScene = sch.value;
         this.sheetId = sch.value.sheetId;
       }
@@ -536,45 +549,56 @@ export class AppState {
   async loadSheet(sheetId: string): Promise<void> {
     if (!sheetId || !this.projectId || sheetId === this.sheetId) return;
     const seq = this._loadSeq;
+    const sheetSeq = ++this._sheetSeq;
+    const isLatest = () => seq === this._loadSeq && sheetSeq === this._sheetSeq;
     this.loadingSch = true;
     this.activePane = 'schematic';
     try {
       const scene = await fetchSchematicScene(this.projectId, sheetId);
-      if (seq !== this._loadSeq) return;
+      if (!isLatest()) return;
       this.schScene = scene;
       this.sheetId = scene.sheetId;
       this.syncUrl();
       this.updateCounter++;
     } catch (err) {
-      this.showToast(`Sheet failed: ${(err as Error).message}`, 'error');
+      if (isLatest()) this.showToast(`Sheet failed: ${(err as Error).message}`, 'error');
     } finally {
-      if (seq === this._loadSeq) this.loadingSch = false;
+      // Only the latest sheet request clears the spinner.
+      if (isLatest()) this.loadingSch = false;
     }
   }
 
   async loadBom(force = false): Promise<void> {
     if (!this.projectId) return;
     if (this.bom && !force) return;
+    const projectId = this.projectId;
+    const seq = ++this._bomSeq;
+    const isLatest = () => seq === this._bomSeq && projectId === this.projectId;
     this.loadingBom = true;
     try {
-      this.bom = await fetchBom(this.projectId);
+      const bom = await fetchBom(projectId);
+      if (isLatest()) this.bom = bom;
     } catch (err) {
-      this.showToast(`BOM failed: ${(err as Error).message}`, 'error');
+      if (isLatest()) this.showToast(`BOM failed: ${(err as Error).message}`, 'error');
     } finally {
-      this.loadingBom = false;
+      if (isLatest()) this.loadingBom = false;
     }
   }
 
   async loadStackup(force = false): Promise<void> {
     if (!this.projectId) return;
     if (this.stackup && !force) return;
+    const projectId = this.projectId;
+    const seq = ++this._stackupSeq;
+    const isLatest = () => seq === this._stackupSeq && projectId === this.projectId;
     this.loadingStackup = true;
     try {
-      this.stackup = await fetchStackup(this.projectId);
+      const stackup = await fetchStackup(projectId);
+      if (isLatest()) this.stackup = stackup;
     } catch (err) {
-      this.showToast(`Stackup failed: ${(err as Error).message}`, 'error');
+      if (isLatest()) this.showToast(`Stackup failed: ${(err as Error).message}`, 'error');
     } finally {
-      this.loadingStackup = false;
+      if (isLatest()) this.loadingStackup = false;
     }
   }
 
@@ -693,10 +717,32 @@ export class AppState {
     this.persistSchematicAppearance();
   }
 
+  /** Debounced (~300 ms) localStorage write of the PCB appearance. */
   persistAppearance(): void {
     if (!this.projectId) return;
+    if (this._persistTimer != null && this._persistProjectId !== this.projectId) {
+      // Project switched while a write was pending: flush it for the old one.
+      this.flushPersistAppearance();
+    }
+    this._persistProjectId = this.projectId;
+    this._pendingAppearance = this.pcbAppearance;
+    if (this._persistTimer != null) window.clearTimeout(this._persistTimer);
+    this._persistTimer = window.setTimeout(() => this.flushPersistAppearance(), 300);
+  }
+
+  private _pendingAppearance: PcbAppearance | null = null;
+
+  flushPersistAppearance(): void {
+    if (this._persistTimer != null) {
+      window.clearTimeout(this._persistTimer);
+      this._persistTimer = null;
+    }
+    const pid = this._persistProjectId;
+    const appearance = this._pendingAppearance;
+    this._pendingAppearance = null;
+    if (!pid || !appearance) return;
     try {
-      localStorage.setItem(APPEARANCE_KEY(this.projectId), JSON.stringify(this.pcbAppearance));
+      localStorage.setItem(APPEARANCE_KEY(pid), JSON.stringify(appearance));
     } catch {}
   }
 
@@ -1499,3 +1545,8 @@ export class AppState {
 }
 
 export const app = new AppState();
+
+if (typeof window !== 'undefined') {
+  // Never lose a debounced appearance write when the page goes away.
+  window.addEventListener('pagehide', () => app.flushPersistAppearance());
+}

@@ -1,5 +1,15 @@
 import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { Camera, type Extent } from '../camera';
+import {
+  isCirclePad,
+  padHitTest,
+  padLocalPoints,
+  padRadius,
+  padWorldFillPolys,
+  pointInPolygon,
+  transformPoints,
+} from './padGeometry';
+import { SpatialGrid, hatchPolygon } from './spatialGrid';
 import { hasKicadMarkup, parseKicadText } from '../kicadText';
 import { isComponentSymbol, isSchematicFieldVisible } from '../schematicFields';
 import {
@@ -87,19 +97,6 @@ function distPointSegment(px: number, py: number, ax: number, ay: number, bx: nu
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-function pointInPolygon(px: number, py: number, pts: number[][]): boolean {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const xi = pts[i][0];
-    const yi = pts[i][1];
-    const xj = pts[j][0];
-    const yj = pts[j][1];
-    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
 function normalizeTextRotation(angle: number): number {
   let a = ((angle % 360) + 360) % 360;
   if (a >= 180) a -= 180;
@@ -169,6 +166,83 @@ function portShapePoints(
   return pts;
 }
 
+/** KiCad pin decoration size (≈ 25 mil, matching eeschema's default). */
+const PIN_DECO = 0.3175;
+
+/**
+ * Draw KiCad pin graphic styles (inverted bubble, clock wedge, active-low
+ * flags, non-logic X). (x, y) is the connection end and (ex, ey) the pin root
+ * at the symbol body.
+ */
+function drawPinShape(
+  g: Graphics,
+  pin: { x: number; y: number; ex: number; ey: number; shape?: string },
+  color: number,
+  alpha: number,
+): void {
+  const shape = (pin.shape || '').toLowerCase();
+  const dx = pin.ex - pin.x;
+  const dy = pin.ey - pin.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return;
+  // u: unit vector from the root out towards the connection point.
+  const ux = -dx / len;
+  const uy = -dy / len;
+  // KiCad draws the active-low flag above horizontal pins and left of
+  // vertical ones.
+  const horizontal = Math.abs(ux) >= Math.abs(uy);
+  const px = horizontal ? 0 : -1;
+  const py = horizontal ? -1 : 0;
+  // Perpendicular for symmetric shapes (clock wedge, X).
+  const nx = -uy;
+  const ny = ux;
+  const rx = pin.ex;
+  const ry = pin.ey;
+  const d = PIN_DECO;
+  const stroke = { width: 0.12, color, alpha, cap: 'round' as const, join: 'round' as const };
+  const inverted = shape === 'inverted' || shape === 'inverted_clock';
+  const clock = shape === 'clock' || shape === 'inverted_clock' || shape === 'clock_low';
+  const lowIn = shape === 'input_low' || shape === 'clock_low';
+  const lowOut = shape === 'output_low';
+  if (inverted) {
+    // Bubble just outside the body, tangent to the pin root.
+    g.circle(rx + ux * d, ry + uy * d, d).stroke(stroke);
+  }
+  if (clock) {
+    // Wedge inside the body pointing away from the pin.
+    g.moveTo(rx + nx * d, ry + ny * d)
+      .lineTo(rx - ux * d * 2, ry - uy * d * 2)
+      .lineTo(rx - nx * d, ry - ny * d)
+      .stroke(stroke);
+  }
+  if (shape === 'edge_clock_high') {
+    // Falling-edge clock: wedge outside the body, pointing at it.
+    g.moveTo(rx + nx * d + ux * d * 2, ry + ny * d + uy * d * 2)
+      .lineTo(rx, ry)
+      .lineTo(rx - nx * d + ux * d * 2, ry - ny * d + uy * d * 2)
+      .stroke(stroke);
+  }
+  if (lowIn) {
+    g.moveTo(rx + ux * d * 2, ry + uy * d * 2)
+      .lineTo(rx + ux * d * 2 + px * d * 2, ry + uy * d * 2 + py * d * 2)
+      .lineTo(rx, ry)
+      .stroke(stroke);
+  }
+  if (lowOut) {
+    g.moveTo(rx + px * d * 2, ry + py * d * 2)
+      .lineTo(rx + ux * d * 2, ry + uy * d * 2)
+      .stroke(stroke);
+  }
+  if (shape === 'non_logic') {
+    const a = d * 0.9;
+    g.moveTo(rx + (nx + ux) * a, ry + (ny + uy) * a)
+      .lineTo(rx - (nx + ux) * a, ry - (ny + uy) * a)
+      .moveTo(rx + (nx - ux) * a, ry + (ny - uy) * a)
+      .lineTo(rx - (nx - ux) * a, ry - (ny - uy) * a)
+      .stroke(stroke);
+  }
+}
+
 function addDashedPath(g: Graphics, pts: number[][], dash: number, gap: number): void {
   let drawing = true;
   let remaining = dash;
@@ -216,16 +290,7 @@ class MarkupText extends Container {
     },
   ) {
     super();
-    const style = new TextStyle({
-      fontFamily: opts.font || FONT_SANS,
-      fontSize: TEXT_BASE_PX,
-      fill: color,
-      fontWeight: (opts.weight || '500') as any,
-      align: 'left',
-      ...(opts.stroke
-        ? { stroke: { color: opts.stroke.color, width: opts.stroke.width ?? 3 } }
-        : {}),
-    });
+    const style = getTextStyle(color, opts);
     const segments = parseKicadText(text);
     const lines = new Graphics();
     let cursor = 0;
@@ -234,6 +299,7 @@ class MarkupText extends Container {
     for (const seg of segments) {
       if (!seg.text) continue;
       const t = new Text({ text: seg.text, style });
+      detachStyleListener(t);
       t.anchor.set(0, 0);
       const w = t.width;
       const h = t.height;
@@ -245,6 +311,7 @@ class MarkupText extends Container {
     }
     if (cursor === 0) {
       const empty = new Text({ text: ' ', style });
+      detachStyleListener(empty);
       empty.anchor.set(0, 0);
       this.content.addChild(empty);
       cursor = empty.width;
@@ -280,6 +347,18 @@ class MarkupText extends Container {
 }
 
 const textStyleCache = new Map<string, TextStyle>();
+
+/**
+ * Pixi v8 Text subscribes to its TextStyle 'update' event. Thousands of texts
+ * share each cached style, so every destroy() does an O(N) eventemitter3
+ * removeListener (rebuilding the listener array) → O(N²) teardown and heavy
+ * GC. Cached styles are never mutated, so the subscription is useless: drop
+ * it right after the style is assigned (also after pooled-text style swaps).
+ */
+function detachStyleListener(t: Text): void {
+  const style = t.style as unknown as { off?: (e: string, fn: unknown, ctx: unknown) => void } | null;
+  style?.off?.('update', (t as unknown as { onViewUpdate: unknown }).onViewUpdate, t);
+}
 
 type TextOpts = {
   font?: string;
@@ -320,7 +399,10 @@ function getTextStyle(color: string, opts: TextOpts): TextStyle {
 
 function configureText(t: Text, text: string, sizeMm: number, color: string, opts: TextOpts): Text {
   const style = getTextStyle(color, opts);
-  if (t.style !== style) t.style = style;
+  if (t.style !== style) {
+    t.style = style;
+    detachStyleListener(t);
+  }
   if (t.text !== text) t.text = text;
   t.anchor.set(opts.ax ?? 0.5, opts.ay ?? 0.5);
   t.rotation = opts.rotation || 0;
@@ -340,6 +422,7 @@ function makeText(text: string, sizeMm: number, color: string, opts: TextOpts = 
   }
   const style = getTextStyle(color, opts);
   const t = new Text({ text, style });
+  detachStyleListener(t);
   return configureText(t, text, sizeMm, color, opts);
 }
 
@@ -482,45 +565,130 @@ function circleFlat(cx: number, cy: number, r: number, segments = 16): number[] 
   return out;
 }
 
-function padLocalPoints(w: number, h: number, radius: number): number[][] {
-  const hw = w / 2;
-  const hh = h / 2;
-  const r = Math.max(0, Math.min(radius, hw, hh));
-  if (r < 1e-4) {
-    return [
-      [-hw, -hh],
-      [hw, -hh],
-      [hw, hh],
-      [-hw, hh],
-    ];
+function pointsBBox(points: number[][]): BBox {
+  let minx = Infinity;
+  let miny = Infinity;
+  let maxx = -Infinity;
+  let maxy = -Infinity;
+  for (const p of points) {
+    if (p[0] < minx) minx = p[0];
+    if (p[1] < miny) miny = p[1];
+    if (p[0] > maxx) maxx = p[0];
+    if (p[1] > maxy) maxy = p[1];
   }
-  const pts: number[][] = [];
-  const corners: [number, number, number][] = [
-    [hw - r, -hh + r, -90],
-    [hw - r, hh - r, 0],
-    [-hw + r, hh - r, 90],
-    [-hw + r, -hh + r, 180],
-  ];
-  const steps = 4;
-  for (const [cx, cy, startDeg] of corners) {
-    for (let i = 0; i <= steps; i++) {
-      const a = ((startDeg + (i * 90) / steps) * Math.PI) / 180;
-      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
-    }
-  }
-  return pts;
+  return [minx, miny, maxx, maxy];
 }
 
-function transformPoints(local: number[][], x: number, y: number, angleDeg: number): number[] {
-  const rad = (angleDeg * Math.PI) / 180;
+/** Rendered size estimate of PCB text (base 32 px font scaled by size / 23). */
+function pcbTextBox(tx: PcbText): { w: number; h: number } {
+  const fs = tx.fontSize || 0.8;
+  return { w: Math.max(0.8, tx.text.length * fs * 0.83), h: fs * 1.63 };
+}
+
+/** Conservative radius around the text anchor covering any justification. */
+function pcbTextRadius(tx: PcbText): number {
+  const { w, h } = pcbTextBox(tx);
+  return Math.hypot(w, h);
+}
+
+function pcbTextGroup(tx: PcbText): 'reference' | 'value' | 'footprint' | 'other' | 'hidden' {
+  if (tx.hidden) return 'hidden';
+  if (tx.isReference || tx.field === 'Reference') return 'reference';
+  if (tx.isValue || tx.field === 'Value') return 'value';
+  if (tx.footprint) return 'footprint';
+  return 'other';
+}
+
+/**
+ * Hit test against the box the renderer draws: Pixi rotation +rad about the
+ * anchor (text inside an x-mirrored wrapper for `mirror` justification), box
+ * offset by the justification anchor.
+ */
+function pcbTextHit(tx: PcbText, x: number, y: number, tol: number): boolean {
+  const { w, h } = pcbTextBox(tx);
+  const { ax, ay } = textAnchor(tx.justify || '');
+  const rad = normalizeTextRotation(tx.angle || 0);
+  let dx = x - tx.x;
+  const dy = y - tx.y;
+  if (isMirroredJustify(tx.justify || '')) dx = -dx;
+  // Inverse of Pixi's rotation matrix [[c, −s], [s, c]].
   const c = Math.cos(rad);
   const s = Math.sin(rad);
-  const flat: number[] = [];
-  for (const [lx, ly] of local) {
-    // Pads are rotated counter-clockwise visually in screen space.
-    flat.push(x + lx * c + ly * s, y - lx * s + ly * c);
+  const lx = dx * c + dy * s;
+  const ly = -dx * s + dy * c;
+  const x0 = -ax * w;
+  const y0 = -ay * h;
+  return lx >= x0 - tol && lx <= x0 + w + tol && ly >= y0 - tol && ly <= y0 + h + tol;
+}
+
+function drawPadDrill(target: Graphics, pad: PcbPad, holeColor: number): void {
+  if (!pad.drill) return;
+  const r = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
+  if (pad.drill.oval && !isCirclePad(pad)) {
+    const localDrill = padLocalPoints(pad.drill.w, pad.drill.h, Math.min(pad.drill.w, pad.drill.h) / 2);
+    target.poly(transformPoints(localDrill, pad.x, pad.y, pad.angle), true).fill({ color: holeColor, alpha: 1 });
+  } else {
+    target.poly(circleFlat(pad.x, pad.y, r, 12), true).fill({ color: holeColor, alpha: 1 });
   }
-  return flat;
+}
+
+type TileKind = 'zones' | 'tracks' | 'vias' | 'detailVias' | 'pads' | 'detailPads' | 'graphics';
+const TILE_KINDS: TileKind[] = ['zones', 'tracks', 'vias', 'detailVias', 'pads', 'detailPads', 'graphics'];
+/** Tiles per board side for PCB static-geometry culling. */
+const PCB_TILE_GRID = 8;
+const SCHEMATIC_CACHE_SIZE = 4;
+
+type BBox = [number, number, number, number];
+
+interface PcbLayerNode {
+  container: Container;
+  zones: Container;
+  tracks: Container;
+  vias: Container;
+  detailVias: Container;
+  pads: Container;
+  detailPads: Container;
+  graphics: Container;
+  /** Per kind: tile index → Graphics (index -1 = never-culled "large" bucket). */
+  tiles: Record<TileKind, Map<number, Graphics>>;
+  /** Cullable tiles with their actual content bounds. */
+  tileList: { g: Graphics; bb: BBox }[];
+  texts: Container;
+  textGroups: Record<string, Container>;
+  textItems: { node: Container; thresholdScale: number; bb: BBox }[];
+  detailViaMin: number;
+  detailPadMin: number;
+  builtColor: string;
+  builtZoneMode: string;
+  builtFilters: string;
+  builtTexts: boolean;
+}
+
+interface PcbLayerItems {
+  tracks: PcbTrack[];
+  arcs: PcbArc[];
+  zones: PcbZone[];
+  graphics: PcbGraphic[];
+  texts: PcbText[];
+  pads: PcbPad[];
+  vias: PcbVia[];
+}
+
+interface SchematicFieldEntry {
+  sym: SchematicSymbol;
+  fieldIndex: number;
+  node: Container | null;
+}
+
+interface SchematicBuild {
+  key: string;
+  root: Container;
+  texts: Container;
+  labelHitBoxes: SceneViewport['labelHitBoxes'];
+  netBBoxes: Map<number, BBox>;
+  refBBoxes: Map<string, BBox>;
+  fields: SchematicFieldEntry[];
+  fieldSig: string;
 }
 
 export class SceneViewport {
@@ -546,19 +714,25 @@ export class SceneViewport {
   private lastState: ViewportState | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private pendingFit = true;
+  /**
+   * True while the camera is still the automatic "fit all" view (no user
+   * pan/zoom since): pane resizes then refit instead of keeping the scale
+   * computed for the old size (e.g. panes kept mounted across view modes).
+   */
+  private autoFit = false;
   private baseRafId: number | null = null;
   private overlayRafId: number | null = null;
   private hoverRafId: number | null = null;
   private pendingHover: { x: number; y: number } | null = null;
   private trackLengthCache = new WeakMap<PcbTrack, number>();
   // Signatures used to skip redundant rebuilds / renders.
-  private overlaySig = '';
   private pcbAppearanceSig = '';
   private schematicAppearanceSig = '';
   private dimSig = '';
   private overlayLabelsSig = '';
   private trackLabelsSig = '';
   private lastTrackLabelInputs = '';
+  private trackLabelAppearance = '';
 
   // pointer state
   private pointers = new Map<number, { x: number; y: number }>();
@@ -582,32 +756,38 @@ export class SceneViewport {
   }[] = [];
 
   // pcb build caches
-  private layerNodes = new Map<
-    string,
-    {
-      container: Container;
-      zones: Graphics;
-      tracks: Graphics;
-      vias: Graphics;
-      detailVias: Graphics;
-      pads: Graphics;
-      detailPads: Graphics;
-      graphics: Graphics;
-      texts: Container;
-      textGroups: Record<string, Container>;
-      textItems: { node: Container; thresholdScale: number }[];
-      detailViaMin: number;
-      detailPadMin: number;
-      builtColor: string;
-      builtZoneMode: string;
-      builtFilters: string;
-      builtTexts: boolean;
-    }
-  >();
+  private layerNodes = new Map<string, PcbLayerNode>();
+  /** Scene items bucketed by layer once per PCB build. */
+  private pcbByLayer = new Map<string, PcbLayerItems>();
+  /** Static-geometry tile grid (board extent split into PCB_TILE_GRID²). */
+  private tileGrid: { minx: number; miny: number; tw: number; th: number; n: number } | null = null;
+  private lastCullKey = '';
+  private lastLodScale = NaN;
+  // Spatial indexes (ids = indices into the scene arrays).
+  private padGrid: SpatialGrid | null = null;
+  private viaGrid: SpatialGrid | null = null;
+  private trackGrid: SpatialGrid | null = null;
+  private arcGrid: SpatialGrid | null = null;
+  private textGrid: SpatialGrid | null = null;
+  // Overlay split: net highlight and selection rebuild independently.
+  private highlightRoot = new Container();
+  private selectionRoot = new Container();
+  private highlightSig = '';
+  private selectionSig = '';
+  // Cached container rect for pointer → local conversion.
+  private cachedRect: DOMRect | null = null;
+  // Ruler objects reused across frames.
+  private rulerG: Graphics | null = null;
+  private rulerPill: Graphics | null = null;
+  private rulerTextWrap: Container | null = null;
+  private rulerText: Text | null = null;
+  // Schematic: LRU of built sheet containers.
+  private schCache = new Map<string, SchematicBuild>();
+  private schCurrent: SchematicBuild | null = null;
   private pcbLayerByTech = new Map<string, { order: number; group: string; color: string; name: string }>();
   /** Stackup layer names from top side to bottom side (outermost first). */
   private stackupOrderTopDown: string[] = [];
-  private zoneBBoxes = new Map<string, [number, number, number, number]>();
+  private zoneBBoxes = new Map<string, BBox>();
   private padsByFootprint = new Map<string, PcbPad[]>();
   // Precomputed scene indexes so selection/labels/fit never scan the whole board.
   private tracksByNet = new Map<number, PcbTrack[]>();
@@ -618,8 +798,8 @@ export class SceneViewport {
   private graphicsByFootprint = new Map<string, PcbGraphic[]>();
   private textsByFootprint = new Map<string, PcbText[]>();
   private footprintByRef = new Map<string, PcbFootprint>();
-  private netBBoxes = new Map<number, [number, number, number, number]>();
-  private refBBoxes = new Map<string, [number, number, number, number]>();
+  private netBBoxes = new Map<number, BBox>();
+  private refBBoxes = new Map<string, BBox>();
   private trackLabelByNet = new Map<number, Container[]>();
   private labelTextPool: Text[] = [];
   private pcbAppearance: PcbAppearance | null = null;
@@ -1045,7 +1225,7 @@ export class SceneViewport {
     const sig = [
       scene.revision,
       state.resolvedTheme,
-      this.pcbAppearanceSig,
+      this.trackLabelAppearance,
       this.camera.centerX.toFixed(3),
       this.camera.centerY.toFixed(3),
       this.camera.scale.toFixed(4),
@@ -1097,7 +1277,9 @@ export class SceneViewport {
     let count = 0;
     // Pad net names on the active-side top copper layer, when they fit.
     if (topLayer) {
-      const padCandidates = scene.pads
+      const padIds = this.padGrid ? this.padGrid.query(minx, miny, maxx, maxy) : scene.pads.map((_, i) => i);
+      const padCandidates = padIds
+        .map((i) => scene.pads[i])
         .filter((pad) => {
           if (pad.net == null || !pad.netName) return false;
           if (!pad.layers.includes(topLayer.technicalName)) return false;
@@ -1126,7 +1308,9 @@ export class SceneViewport {
         }
       }
     }
-    const candidates = scene.tracks
+    const trackIds = this.trackGrid ? this.trackGrid.query(minx, miny, maxx, maxy) : scene.tracks.map((_, i) => i);
+    const candidates = trackIds
+      .map((i) => scene.tracks[i])
       .filter((tr) => {
         if (tr.net == null || !tr.netName) return false;
         if (!visibleCopper.has(tr.layer)) return false;
@@ -1245,7 +1429,13 @@ export class SceneViewport {
     styleCanvas(overlayApp.canvas, 1);
     this.worldBase.addChild(this.baseRoot);
     this.worldTrackLabels = new Container();
+    // Camera moves only change these roots' transforms: as render groups the
+    // transform is applied on the GPU instead of re-walking every child.
+    this.worldBase.isRenderGroup = true;
+    this.worldTrackLabels.isRenderGroup = true;
+    this.worldOverlay.isRenderGroup = true;
     this.dimVeil.visible = false;
+    this.overlayRoot.addChild(this.highlightRoot, this.selectionRoot);
     this.worldOverlay.addChild(this.overlayRoot);
     this.worldOverlay.addChild(this.rulerRoot);
     // Static scene lives in its own WebGL context so selection / highlight
@@ -1259,7 +1449,10 @@ export class SceneViewport {
     this.width = w;
     this.height = h;
     this.initialized = true;
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver = new ResizeObserver(() => {
+      this.cachedRect = null;
+      this.handleResize();
+    });
     this.resizeObserver.observe(this.container);
     this.applyCamera();
     if (this.scene) {
@@ -1298,6 +1491,10 @@ export class SceneViewport {
 
   destroy(): void {
     this.destroyed = true;
+    window.removeEventListener('resize', this.invalidateRect);
+    window.removeEventListener('scroll', this.invalidateRect, true);
+    // Cached schematic sheets that are not attached to the stage.
+    this.dropSchematicCache();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -1352,10 +1549,21 @@ export class SceneViewport {
     this.container.addEventListener('pointercancel', this.onPointerUp);
     this.container.addEventListener('pointerleave', this.onPointerLeave);
     this.container.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('resize', this.invalidateRect);
+    // Capture phase: any scrolling ancestor can move the canvas.
+    window.addEventListener('scroll', this.invalidateRect, true);
   }
 
+  private invalidateRect = (): void => {
+    this.cachedRect = null;
+  };
+
   private localPoint(e: PointerEvent | WheelEvent | MouseEvent): { x: number; y: number } {
-    const rect = this.container.getBoundingClientRect();
+    let rect = this.cachedRect;
+    if (!rect) {
+      rect = this.container.getBoundingClientRect();
+      this.cachedRect = rect;
+    }
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
@@ -1364,6 +1572,7 @@ export class SceneViewport {
     const p = this.localPoint(e);
     const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
     const factor = Math.exp(-clamp(delta, -1200, 1200) * (e.ctrlKey ? 0.008 : 0.0016));
+    this.autoFit = false;
     this.camera.zoomAt(p.x, p.y, factor, this.width, this.height);
     this.applyCamera();
     this.scheduleHover(p.x, p.y);
@@ -1372,6 +1581,8 @@ export class SceneViewport {
   private onPointerDown = (e: PointerEvent): void => {
     this.callbacks.onActivate();
     this.cancelScheduledHover();
+    // Cheap once per press; guards against layout moves no observer saw.
+    this.cachedRect = null;
     const p = this.localPoint(e);
     this.pointers.set(e.pointerId, p);
     try {
@@ -1408,6 +1619,7 @@ export class SceneViewport {
       const center = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
       if (this.pinchDist > 0 && dist > 0) {
         // Pan by fingers movement, then zoom around midpoint.
+        this.autoFit = false;
         this.camera.panByPixels(center.x - this.pinchCenter.x, center.y - this.pinchCenter.y);
         this.camera.zoomAt(center.x, center.y, dist / this.pinchDist, this.width, this.height);
         this.applyCamera();
@@ -1419,6 +1631,7 @@ export class SceneViewport {
     if (this.dragPointer === e.pointerId) {
       const dx = p.x - this.lastDrag.x;
       const dy = p.y - this.lastDrag.y;
+      if (dx || dy) this.autoFit = false;
       this.camera.panByPixels(dx, dy);
       this.lastDrag = p;
       if (Math.hypot(p.x - this.dragStart.x, p.y - this.dragStart.y) > 3) this.dragMoved = true;
@@ -1558,28 +1771,37 @@ export class SceneViewport {
         }
       }
     } else {
-      for (const pad of scene.pads) {
+      const ids: number[] = [];
+      const q = (grid: SpatialGrid | null): number[] => {
+        ids.length = 0;
+        return grid ? grid.query(wx - tol, wy - tol, wx + tol, wy + tol, ids) : ids;
+      };
+      for (const i of q(this.padGrid)) {
+        const pad = scene.pads[i];
         if (!pad.layers.some((l) => this.layerVisible(l))) continue;
         consider(pad.x, pad.y, 0);
       }
-      for (const v of scene.vias) {
+      for (const i of q(this.viaGrid)) {
+        const v = scene.vias[i];
         const vlayers = this.viaLayers.get(v.id) || v.layers;
         if (!vlayers.some((l) => this.layerVisible(l))) continue;
         consider(v.x, v.y, 0);
       }
-      for (const tr of scene.tracks) {
+      for (const i of q(this.trackGrid)) {
+        const tr = scene.tracks[i];
         if (!this.layerVisible(tr.layer)) continue;
         consider(tr.start[0], tr.start[1], 0);
         consider(tr.end[0], tr.end[1], 0);
         considerSegment(tr.start[0], tr.start[1], tr.end[0], tr.end[1], 1);
       }
-      for (const arc of scene.arcs) {
+      for (const i of q(this.arcGrid)) {
+        const arc = scene.arcs[i];
         if (!this.layerVisible(arc.layer) || arc.points.length < 2) continue;
         consider(arc.points[0][0], arc.points[0][1], 0);
         consider(arc.points[arc.points.length - 1][0], arc.points[arc.points.length - 1][1], 0);
-        for (let i = 0; i < arc.points.length - 1; i++) {
-          const a = arc.points[i];
-          const b = arc.points[i + 1];
+        for (let k = 0; k < arc.points.length - 1; k++) {
+          const a = arc.points[k];
+          const b = arc.points[k + 1];
           considerSegment(a[0], a[1], b[0], b[1], 1);
         }
       }
@@ -1598,30 +1820,43 @@ export class SceneViewport {
     return match ? { x: match.x, y: match.y } : { x: wx, y: wy };
   }
 
+  private hideRuler(): void {
+    if (this.rulerG) this.rulerG.clear();
+    if (this.rulerPill) this.rulerPill.clear();
+    if (this.rulerTextWrap) this.rulerTextWrap.visible = false;
+  }
+
+  /** Ruler graphics are created once and redrawn in place on every update. */
   private updateRulerOverlay(): void {
-    this.clearRoot(this.rulerRoot);
     if (!this.rulerActive || !this.lastState || !this.scene) {
+      this.hideRuler();
       this.requestOverlayRender();
       return;
     }
     const p1 = this.rulerPoints[0];
-    if (!p1) {
+    const p2 = p1 ? (this.rulerPoints.length >= 2 ? this.rulerPoints[1] : this.rulerHover) : null;
+    if (!p1 || !p2) {
+      this.hideRuler();
       this.requestOverlayRender();
       return;
     }
-    const p2 = this.rulerPoints.length >= 2 ? this.rulerPoints[1] : this.rulerHover;
-    if (!p2) {
-      this.requestOverlayRender();
-      return;
+    if (!this.rulerG || this.rulerG.destroyed) {
+      this.rulerG = new Graphics();
+      this.rulerPill = new Graphics();
+      this.rulerTextWrap = new Container();
+      this.rulerText = null;
+      this.rulerRoot.addChild(this.rulerG, this.rulerPill, this.rulerTextWrap);
     }
+    const g = this.rulerG;
+    const pill = this.rulerPill!;
+    const wrap = this.rulerTextWrap!;
+    g.clear();
+    pill.clear();
     const theme = this.lastState.theme;
     const scale = this.camera.scale;
     const accentHex = theme.selection;
     const accent = hexToNum(accentHex);
     const bg = hexToNum(theme.canvasBg);
-    const g = new Graphics();
-    const texts = new Container();
-    this.rulerRoot.addChild(g, texts);
     const lineW = 1.5 / scale;
     const casingW = 3.6 / scale;
     // Opaque casing + core line.
@@ -1637,12 +1872,15 @@ export class SceneViewport {
     const dist = Math.hypot(dx, dy);
     const mil = this.lastState.units === 'mil';
     const label = mil ? `${(dist / 0.0254).toFixed(1)} mil` : `${dist.toFixed(2)} mm`;
-    const text = makeText(label, 11 / scale, theme.text, {
-      font: FONT_MONO,
-      weight: '600',
-      ax: 0.5,
-      ay: 0.5,
-    });
+    const textOpts: TextOpts = { font: FONT_MONO, weight: '600', ax: 0.5, ay: 0.5 };
+    if (!this.rulerText || this.rulerText.destroyed) {
+      this.rulerText = makeText(label, 11 / scale, theme.text, textOpts);
+      wrap.addChild(this.rulerText);
+    } else {
+      configureText(this.rulerText, label, 11 / scale, theme.text, textOpts);
+    }
+    const text = this.rulerText;
+    wrap.visible = true;
     const pillW = text.width + 10 / scale;
     const pillH = Math.max(16 / scale, text.height + 6 / scale);
     const len = dist || 1;
@@ -1651,29 +1889,23 @@ export class SceneViewport {
     const off = pillH * 0.7 + 2 / scale;
     const lx = (p1.x + p2.x) / 2 + nx * off;
     const ly = (p1.y + p2.y) / 2 + ny * off;
-    const pill = new Graphics();
     pill
       .roundRect(lx - pillW / 2, ly - pillH / 2, pillW, pillH, 4 / scale)
       .fill({ color: bg, alpha: 0.94 });
     pill
       .roundRect(lx - pillW / 2, ly - pillH / 2, pillW, pillH, 4 / scale)
       .stroke({ width: 1 / scale, color: accent, alpha: 1 });
-    if (this.camera.flipX) {
-      const wrap = new Container();
-      wrap.position.set(lx, ly);
-      wrap.scale.x = -1;
-      wrap.addChild(text);
-      texts.addChild(wrap);
-    } else {
-      text.position.set(lx, ly);
-      texts.addChild(text);
-    }
-    this.rulerRoot.addChildAt(pill, 1);
+    // Keep the label readable when the board is mirrored.
+    wrap.position.set(lx, ly);
+    wrap.scale.x = this.camera.flipX ? -1 : 1;
     this.requestOverlayRender();
   }
 
   private handleResize(): void {
     if (!this.baseApp || !this.overlayApp) return;
+    // Hidden pane (display: none): keep the last size and camera instead of
+    // collapsing to 1×1 and fitting into it.
+    if (this.container.clientWidth === 0 || this.container.clientHeight === 0) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     if (w === this.width && h === this.height) return;
@@ -1681,7 +1913,7 @@ export class SceneViewport {
     this.height = h;
     this.baseApp.renderer.resize(w, h);
     this.overlayApp.renderer.resize(w, h);
-    if (this.pendingFit && this.scene) {
+    if ((this.pendingFit || this.autoFit) && this.scene) {
       this.fitScene();
       this.pendingFit = false;
     }
@@ -1700,8 +1932,13 @@ export class SceneViewport {
       world.scale.set(sx, this.camera.scale);
       world.position.set(tx, ty);
     }
-    this.applyFeatureLod();
-    this.applyTextLod();
+    // LOD only depends on the zoom; panning just re-culls (cheap, and a
+    // no-op unless the visible bounds changed).
+    if (this.camera.scale !== this.lastLodScale) {
+      this.lastLodScale = this.camera.scale;
+      this.applyFeatureLod();
+    }
+    this.applyCulling();
     this.callbacks.onCamera(this.camera.scale, this.camera.zoomPercent());
     this.requestRender();
     if (this.rulerActive) this.updateRulerOverlay();
@@ -1744,6 +1981,7 @@ export class SceneViewport {
     if (!this.scene) return;
     const extent: Extent = this.scene.extent;
     this.camera.fit(extent, this.width, this.height, 44);
+    this.autoFit = true;
     cameraCache.set(this.sceneKey, this.camera.clone());
     this.applyCamera();
   }
@@ -1779,33 +2017,93 @@ export class SceneViewport {
       .join(',');
   }
 
-  private overlaySignature(state: ViewportState): string {
+  private pcbLayerVisibilitySig(state: ViewportState, withColor: boolean): string {
+    const app = state.pcbAppearance;
+    if (!app) return '';
+    return Object.keys(app.layerStates)
+      .sort()
+      .map((k) => {
+        const s = app.layerStates[k];
+        return withColor ? `${k}:${s.visible ? 1 : 0}:${s.color}` : `${k}:${s.visible ? 1 : 0}`;
+      })
+      .join(',');
+  }
+
+  /** Inputs of the net-highlight overlay only (no selection, no layer colors). */
+  private highlightSignature(state: ViewportState): string {
     if (this.kind === 'schematic') {
       const hl = state.highlighted
         .filter((h) => h.schId != null)
         .map((h) => `${h.schId}:${h.hex}`)
         .join(',');
-      return `${hl}|${state.selectedRef}|${state.resolvedTheme}|${this.schematicAppearanceSignature(state.schematicAppearance)}`;
+      return `${hl}|${state.resolvedTheme}`;
     }
     const hl = state.highlighted
       .filter((h) => h.pcbId != null)
       .map((h) => `${h.pcbId}:${h.hex}:${h.name}`)
       .join(',');
+    if (!hl) return `none|${state.resolvedTheme}`;
+    return `${hl}|${state.resolvedTheme}|${this.pcbLayerVisibilitySig(state, false)}`;
+  }
+
+  /** Inputs of the component-selection overlay only. */
+  private selectionSignature(state: ViewportState): string {
+    if (!state.selectedRef) return 'none';
+    if (this.kind === 'schematic') {
+      const hasHl = state.highlighted.some((h) => h.schId != null);
+      return `${state.selectedRef}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${this.schematicAppearanceSignature(state.schematicAppearance)}`;
+    }
+    const hasHl = state.highlighted.some((h) => h.pcbId != null);
     const app = state.pcbAppearance;
-    const layers = app
-      ? Object.keys(app.layerStates)
-          .sort()
-          .map((k) => {
-            const s = app.layerStates[k];
-            return `${k}:${s.visible ? 1 : 0}:${s.color}`;
-          })
-          .join(',')
-      : '';
     const f = app?.filters;
     const filters = f
       ? `${f.references ? 1 : 0}${f.values ? 1 : 0}${f.footprintText ? 1 : 0}${f.hiddenText ? 1 : 0}`
       : '';
-    return `${hl}|${state.selectedRef}|${state.resolvedTheme}|${app?.activeSide || ''}|${app?.activeLayer || ''}|${layers}|${filters}`;
+    return `${state.selectedRef}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${app?.activeSide || ''}|${app?.activeLayer || ''}|${this.pcbLayerVisibilitySig(state, true)}|${filters}`;
+  }
+
+  /** Release every per-scene index so an old board/sheet can be collected. */
+  private resetIndexes(): void {
+    this.labelHitBoxes = [];
+    this.layerNodes = new Map();
+    this.pcbByLayer = new Map();
+    this.zoneBBoxes = new Map();
+    this.padsByFootprint = new Map();
+    this.tracksByNet = new Map();
+    this.arcsByNet = new Map();
+    this.viasByNet = new Map();
+    this.padsByNet = new Map();
+    this.zonesByNet = new Map();
+    this.graphicsByFootprint = new Map();
+    this.textsByFootprint = new Map();
+    this.footprintByRef = new Map();
+    this.netBBoxes = new Map();
+    this.refBBoxes = new Map();
+    this.trackLabelByNet = new Map();
+    this.pcbLayerByTech = new Map();
+    this.viaLayers = new Map();
+    this.stackupOrderTopDown = [];
+    this.copperLayersTopDown = [];
+    this.padGrid = null;
+    this.viaGrid = null;
+    this.trackGrid = null;
+    this.arcGrid = null;
+    this.textGrid = null;
+    this.tileGrid = null;
+    this.lastCullKey = '';
+    this.lastLodScale = NaN;
+    this.trackLengthCache = new WeakMap();
+    this.trackLabelsRoot = null;
+    this.builtLayerOrderSig = '';
+    this.textFilterSig = '';
+    this.highlightSig = '';
+    this.selectionSig = '';
+    this.pcbAppearanceSig = '';
+    this.dimSig = '';
+    this.overlayLabelsSig = '';
+    this.trackLabelsSig = '';
+    this.lastTrackLabelInputs = '';
+    this.trackLabelAppearance = '';
   }
 
   setScene(scene: SchematicScene | PcbScene | null, state?: ViewportState): void {
@@ -1822,20 +2120,19 @@ export class SceneViewport {
       this.rulerActive = !!state.rulerActive;
     }
     if (!scene) {
+      // Remember where we were looking before dropping the scene.
+      if (this.scene && this.sceneKey) cameraCache.set(this.sceneKey, this.camera.clone());
       this.scene = null;
       this.sceneKey = '';
+      this.dropSchematicCache();
       this.clearRoot(this.baseRoot);
       this.clearRoot(this.worldTrackLabels);
-      this.clearRoot(this.overlayRoot);
+      this.clearOverlay();
       this.clearRoot(this.rulerRoot);
+      this.resetIndexes();
       this.rulerPoints = [];
       this.rulerHover = null;
-      this.overlaySig = '';
-      this.pcbAppearanceSig = '';
       this.schematicAppearanceSig = '';
-      this.overlayLabelsSig = '';
-      this.trackLabelsSig = '';
-      this.lastTrackLabelInputs = '';
       this.setDim(false);
       this.requestRender();
       return;
@@ -1845,6 +2142,11 @@ export class SceneViewport {
         ? `schematic:${scene.projectId}:${scene.sheetId}`
         : `pcb:${scene.projectId}`;
     const sameKey = newKey === this.sceneKey;
+    if (!sameKey && this.scene && this.sceneKey) {
+      // Save the outgoing sheet/board camera before switching keys so going
+      // back restores this view instead of a stale one.
+      cameraCache.set(this.sceneKey, this.camera.clone());
+    }
     this.scene = scene;
     this.sceneKey = newKey;
     if (!sameKey) {
@@ -1859,6 +2161,7 @@ export class SceneViewport {
       const cached = cameraCache.get(newKey);
       if (cached) {
         this.camera = cached.clone();
+        this.autoFit = false;
       } else {
         this.pendingFit = true;
         if (this.width > 10 && this.height > 10) {
@@ -1910,12 +2213,16 @@ export class SceneViewport {
       }
     }
     if (this.initialized && this.scene) {
-      if (themeChanged || schematicChanged) {
+      if (themeChanged) {
         this.buildScene();
         this.applyStateToScene(state);
         this.updateRulerOverlay();
         this.requestRender();
       } else {
+        if (schematicChanged && this.scene.kind === 'schematic') {
+          // Field visibility only toggles (or lazily creates) field texts.
+          if (this.applySchematicFieldVisibility()) this.requestBaseRender();
+        }
         this.applyStateToScene(state);
         if (this.rulerActive || rulerToggled) this.updateRulerOverlay();
       }
@@ -1934,54 +2241,130 @@ export class SceneViewport {
     }
   }
 
+  /** Clear both overlay layers (net highlight and selection). */
+  private clearOverlay(): void {
+    if (this.pcbOverlayLabels) {
+      this.releaseLabelRoot(this.pcbOverlayLabels);
+      this.pcbOverlayLabels = null;
+    }
+    this.clearRoot(this.highlightRoot);
+    this.clearRoot(this.selectionRoot);
+    this.highlightSig = '';
+    this.selectionSig = '';
+  }
+
   private buildScene(): void {
+    this.detachSchematicRoot();
     this.clearRoot(this.baseRoot);
     this.clearRoot(this.worldTrackLabels);
-    this.clearRoot(this.overlayRoot);
-    this.labelHitBoxes = [];
-    this.layerNodes.clear();
-    this.zoneBBoxes.clear();
-    this.padsByFootprint.clear();
-    this.tracksByNet.clear();
-    this.arcsByNet.clear();
-    this.viasByNet.clear();
-    this.padsByNet.clear();
-    this.zonesByNet.clear();
-    this.graphicsByFootprint.clear();
-    this.textsByFootprint.clear();
-    this.footprintByRef.clear();
-    this.netBBoxes.clear();
-    this.refBBoxes.clear();
-    this.trackLabelByNet.clear();
-    this.pcbLayerByTech.clear();
-    this.viaLayers.clear();
-    this.copperLayersTopDown = [];
-    this.builtLayerOrderSig = '';
-    this.textFilterSig = '';
-    this.overlaySig = '';
-    this.pcbAppearanceSig = '';
-    this.dimSig = '';
-    this.overlayLabelsSig = '';
-    this.trackLabelsSig = '';
-    this.lastTrackLabelInputs = '';
-    this.trackLengthCache = new WeakMap();
-    this.trackLabelsRoot = null;
-    this.pcbOverlayLabels = null;
+    this.clearOverlay();
+    this.resetIndexes();
     this.rulerPoints = [];
     this.rulerHover = null;
     this.clearRoot(this.rulerRoot);
     if (!this.scene) return;
     if (this.scene.kind === 'schematic') {
-      this.buildSchematicBase(this.scene);
+      this.showSchematic(this.scene);
     } else {
       this.buildPcbBase(this.scene);
     }
   }
 
-  // --- schematic rendering -------------------------------------------
-  private buildSchematicBase(scene: SchematicScene): void {
+  // --- schematic sheet cache -----------------------------------------
+  private schematicCacheKey(scene: SchematicScene): string {
+    return `${scene.projectId}|${scene.sheetId}|${scene.file}|${scene.revision}|${this.lastState?.resolvedTheme ?? ''}`;
+  }
+
+  /** Remove the current cached sheet from the stage without destroying it. */
+  private detachSchematicRoot(): void {
+    const cur = this.schCurrent;
+    if (cur && !cur.root.destroyed && cur.root.parent) cur.root.parent.removeChild(cur.root);
+    this.schCurrent = null;
+  }
+
+  private dropSchematicCache(): void {
+    this.detachSchematicRoot();
+    for (const entry of this.schCache.values()) {
+      try {
+        if (!entry.root.destroyed) entry.root.destroy({ children: true });
+      } catch {}
+    }
+    this.schCache.clear();
+  }
+
+  private showSchematic(scene: SchematicScene): void {
+    if (!this.lastState?.theme) return;
+    const key = this.schematicCacheKey(scene);
+    let build = this.schCache.get(key);
+    if (build && !build.root.destroyed) {
+      // LRU bump.
+      this.schCache.delete(key);
+      this.schCache.set(key, build);
+    } else {
+      build = this.buildSchematicSheet(scene, key);
+      this.schCache.set(key, build);
+      while (this.schCache.size > SCHEMATIC_CACHE_SIZE) {
+        const [oldKey, old] = this.schCache.entries().next().value as [string, SchematicBuild];
+        this.schCache.delete(oldKey);
+        try {
+          if (!old.root.destroyed) old.root.destroy({ children: true });
+        } catch {}
+      }
+    }
+    this.schCurrent = build;
+    this.baseRoot.addChild(build.root);
+    this.labelHitBoxes = build.labelHitBoxes;
+    this.netBBoxes = build.netBBoxes;
+    this.refBBoxes = build.refBBoxes;
+    this.applySchematicFieldVisibility();
+  }
+
+  private buildSchematicSheet(scene: SchematicScene, key: string): SchematicBuild {
+    const root = new Container();
+    const fields: SchematicFieldEntry[] = [];
+    this.labelHitBoxes = [];
+    this.netBBoxes = new Map();
+    this.refBBoxes = new Map();
+    const texts = this.buildSchematicBase(scene, root, fields);
+    return {
+      key,
+      root,
+      texts,
+      labelHitBoxes: this.labelHitBoxes,
+      netBBoxes: this.netBBoxes,
+      refBBoxes: this.refBBoxes,
+      fields,
+      fieldSig: '\u0000',
+    };
+  }
+
+  /** Toggle (or lazily create) symbol field texts for the current visibility. */
+  private applySchematicFieldVisibility(): boolean {
+    const build = this.schCurrent;
     const theme = this.lastState?.theme;
-    if (!theme) return;
+    if (!build || !theme) return false;
+    const appearance = this.lastState?.schematicAppearance;
+    const sig = this.schematicAppearanceSignature(appearance);
+    if (sig === build.fieldSig) return false;
+    build.fieldSig = sig;
+    for (const entry of build.fields) {
+      const field = entry.sym.fields[entry.fieldIndex];
+      const visible = isSchematicFieldVisible(field, appearance);
+      if (visible && !entry.node) {
+        entry.node = this.makeSchematicField(entry.sym, field, theme);
+        build.texts.addChild(entry.node);
+      } else if (entry.node && entry.node.visible !== visible) {
+        entry.node.visible = visible;
+      }
+    }
+    return true;
+  }
+
+  // --- schematic rendering -------------------------------------------
+  private buildSchematicBase(scene: SchematicScene, root: Container, fields: SchematicFieldEntry[]): Container {
+    const theme = this.lastState?.theme;
+    const texts = new Container();
+    if (!theme) return texts;
     const paper = new Graphics();
     const { width, height } = scene.paper;
     paper.rect(0, 0, width, height).fill({ color: hexToNum(theme.paper) });
@@ -1995,7 +2378,7 @@ export class SceneViewport {
         .lineTo(width - 4, height - 30 + i * 6.5)
         .stroke({ width: 0.18, color: hexToNum(theme.paperBorder), alpha: 0.5 });
     }
-    this.baseRoot.addChild(paper);
+    root.addChild(paper);
 
     // Subtle schematic grid
     const grid = new Graphics();
@@ -2016,13 +2399,12 @@ export class SceneViewport {
       major.moveTo(0, y).lineTo(width, y);
     }
     major.stroke({ width: 0.09, color: hexToNum(theme.gridMajor), alpha: 0.7 });
-    this.baseRoot.addChild(grid);
-    this.baseRoot.addChild(major);
+    root.addChild(grid);
+    root.addChild(major);
 
     const content = new Graphics();
-    const texts = new Container();
-    this.baseRoot.addChild(content);
-    this.baseRoot.addChild(texts);
+    root.addChild(content);
+    root.addChild(texts);
 
     // Title block text
     const tb = scene.titleBlock || {};
@@ -2072,6 +2454,16 @@ export class SceneViewport {
       content.moveTo(wire.points[0][0], wire.points[0][1]);
       for (let i = 1; i < wire.points.length; i++) content.lineTo(wire.points[i][0], wire.points[i][1]);
       content.stroke({ width, color, alpha: 1, cap: 'round', join: 'round' });
+    }
+
+    // Bus entries (bus-to-wire 45° stubs), drawn like wires.
+    if (scene.busEntries?.length) {
+      const wireColor = hexToNum(theme.wire);
+      for (const be of scene.busEntries) {
+        const width = be.width > 0 ? be.width : 0.2;
+        content.moveTo(be.x, be.y).lineTo(be.x + be.dx, be.y + be.dy);
+        content.stroke({ width, color: wireColor, alpha: 1, cap: 'round' });
+      }
     }
 
     // Junctions
@@ -2157,6 +2549,7 @@ export class SceneViewport {
         theme,
         sym.dnp ? 0.55 : 1,
         this.lastState?.schematicAppearance,
+        fields,
       );
     }
 
@@ -2290,6 +2683,28 @@ export class SceneViewport {
         if (pin.net != null) expandNet(pin.net, pin.x, pin.y, pin.x, pin.y);
       }
     }
+    return texts;
+  }
+
+  private makeSchematicField(sym: SchematicSymbol, field: SchematicSymbol['fields'][number], theme: CanvasPalette): Container {
+    const color =
+      field.name === 'Reference'
+        ? theme.ref || theme.text
+        : sym.power && field.name === 'Value'
+          ? theme.power
+          : field.name === 'Value'
+            ? theme.value || theme.symbolField
+            : theme.symbolField;
+    const { ax, ay } = textAnchor(field.justify || '');
+    const t = makeText(field.value, field.fontSize || 1.27, color, {
+      font: FONT_MONO,
+      weight: field.name === 'Reference' ? '600' : '400',
+      ax,
+      ay,
+      rotation: normalizeTextRotation(field.angle || 0),
+    });
+    t.position.set(field.x, field.y);
+    return t;
   }
 
   private drawSchematicSymbol(
@@ -2299,6 +2714,7 @@ export class SceneViewport {
     theme: CanvasPalette,
     dim = 1,
     appearance?: SchematicAppearance | null,
+    fieldSink?: SchematicFieldEntry[],
   ): void {
     // shapes
     for (const sh of sym.shapes) {
@@ -2342,82 +2758,80 @@ export class SceneViewport {
     // pins
     const pinFontSize = 1.0;
     const pinNumberSize = 0.9;
-    const showPinText = sym.pins.length >= 5 && !sym.power;
+    // Follow KiCad's flags: the backend already folds the symbol-level
+    // (pin_names hide) / (pin_numbers hide) into each pin's showName /
+    // showNumber; the symbol-level flags are honoured too in case a pin
+    // record lacks them.
+    const symShowNames = sym.showPinNames !== false;
+    const symShowNumbers = sym.showPinNumbers !== false;
+    const pinColor = hexToNum(theme.pin);
     for (const pin of sym.pins) {
       if (pin.hidden) continue;
       content.moveTo(pin.x, pin.y).lineTo(pin.ex, pin.ey);
-      content.stroke({ width: 0.16, color: hexToNum(theme.pin), alpha: dim, cap: 'round' });
+      content.stroke({ width: 0.16, color: pinColor, alpha: dim, cap: 'round' });
       if (pin.net == null) {
-        content.circle(pin.x, pin.y, 0.16).fill({ color: hexToNum(theme.pin), alpha: dim * 0.85 });
+        content.circle(pin.x, pin.y, 0.16).fill({ color: pinColor, alpha: dim * 0.85 });
       }
-      if (showPinText) {
-        const dx = pin.ex - pin.x;
-        const dy = pin.ey - pin.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const ux = dx / len;
-        const uy = dy / len;
-        if (pin.showName && pin.name) {
-          const tx = pin.ex + ux * 0.55;
-          const ty = pin.ey + uy * 0.55;
-          let ax = 0.5;
-          let ay = 0.5;
-          if (Math.abs(ux) > Math.abs(uy)) {
-            ax = ux > 0 ? 0 : 1;
-          } else {
-            ay = uy > 0 ? 0 : 1;
-            ax = 0.5;
-          }
-          const nt = makeText(pin.name, pinFontSize, theme.pinText, { font: FONT_MONO, weight: '400', ax, ay });
-          nt.position.set(tx, ty);
-          texts.addChild(nt);
+      if (pin.shape && pin.shape !== 'line') {
+        drawPinShape(content, pin, pinColor, dim);
+      }
+      const dx = pin.ex - pin.x;
+      const dy = pin.ey - pin.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const showName = symShowNames && pin.showName !== false && !!pin.name && pin.name !== '~';
+      const showNumber = symShowNumbers && pin.showNumber !== false && !!pin.number;
+      if (showName) {
+        const tx = pin.ex + ux * 0.55;
+        const ty = pin.ey + uy * 0.55;
+        let ax = 0.5;
+        let ay = 0.5;
+        if (Math.abs(ux) > Math.abs(uy)) {
+          ax = ux > 0 ? 0 : 1;
+        } else {
+          ay = uy > 0 ? 0 : 1;
+          ax = 0.5;
         }
-        if (pin.showNumber && pin.number) {
-          const midX = (pin.x + pin.ex) / 2;
-          const midY = (pin.y + pin.ey) / 2;
-          const isHorizontal = Math.abs(ux) >= Math.abs(uy);
-          const num = makeText(pin.number, pinNumberSize, theme.pinText, {
-            font: FONT_MONO,
-            weight: '400',
-            ax: 0.5,
-            ay: 0.5,
-          });
-          // Use the actual text bounds to keep a clear gap between the number
-          // and the pin line: horizontal pin numbers sit above the pin on both
-          // sides; vertical pin numbers sit beside it.
-          const lineGap = 0.16;
-          const mx = isHorizontal ? midX : midX - (num.width / 2 + lineGap);
-          const my = isHorizontal ? midY - (num.height / 2 + lineGap) : midY;
-          num.position.set(mx, my);
-          texts.addChild(num);
-        }
+        const nt = makeText(pin.name, pinFontSize, theme.pinText, { font: FONT_MONO, weight: '400', ax, ay });
+        nt.position.set(tx, ty);
+        texts.addChild(nt);
+      }
+      if (showNumber) {
+        const midX = (pin.x + pin.ex) / 2;
+        const midY = (pin.y + pin.ey) / 2;
+        const isHorizontal = Math.abs(ux) >= Math.abs(uy);
+        const num = makeText(pin.number, pinNumberSize, theme.pinText, {
+          font: FONT_MONO,
+          weight: '400',
+          ax: 0.5,
+          ay: 0.5,
+        });
+        // Use the actual text bounds to keep a clear gap between the number
+        // and the pin line: horizontal pin numbers sit above the pin on both
+        // sides; vertical pin numbers sit beside it.
+        const lineGap = 0.16;
+        const mx = isHorizontal ? midX : midX - (num.width / 2 + lineGap);
+        const my = isHorizontal ? midY - (num.height / 2 + lineGap) : midY;
+        num.position.set(mx, my);
+        texts.addChild(num);
       }
     }
 
     // Fields (all component properties, controlled by per-field visibility).
     const componentSymbol = isComponentSymbol(sym);
-    for (const field of sym.fields) {
-      if (!field.value || !isSchematicFieldVisible(field, appearance)) continue;
+    sym.fields.forEach((field, fieldIndex) => {
+      if (!field.value) return;
       // Power symbols/flags show their Value (net name), never #PWR/#FLG references.
-      if (field.name === 'Reference' && !componentSymbol) continue;
-      const color =
-        field.name === 'Reference'
-          ? theme.ref || theme.text
-          : sym.power && field.name === 'Value'
-            ? theme.power
-            : field.name === 'Value'
-              ? theme.value || theme.symbolField
-              : theme.symbolField;
-      const { ax, ay } = textAnchor(field.justify || '');
-      const t = makeText(field.value, field.fontSize || 1.27, color, {
-        font: FONT_MONO,
-        weight: field.name === 'Reference' ? '600' : '400',
-        ax,
-        ay,
-        rotation: normalizeTextRotation(field.angle || 0),
-      });
-      t.position.set(field.x, field.y);
-      texts.addChild(t);
-    }
+      if (field.name === 'Reference' && !componentSymbol) return;
+      if (fieldSink) {
+        // Base sheet: created lazily / toggled by applySchematicFieldVisibility.
+        fieldSink.push({ sym, fieldIndex, node: null });
+        return;
+      }
+      if (!isSchematicFieldVisible(field, appearance)) return;
+      texts.addChild(this.makeSchematicField(sym, field, theme));
+    });
 
     if (sym.dnp) {
       const b = sym.bbox;
@@ -2430,41 +2844,53 @@ export class SceneViewport {
     }
   }
 
-  private applySchematicOverlay(): void {
+  /** Schematic component selection layer (focus redraw + outline). */
+  private applySchematicSelection(): void {
     if (!this.scene || this.scene.kind !== 'schematic' || !this.lastState) return;
     const scene = this.scene;
     const state = this.lastState;
     const theme = state.theme;
-    this.clearRoot(this.overlayRoot);
+    this.clearRoot(this.selectionRoot);
+    if (!state.selectedRef) return;
     const overlay = new Graphics();
-    this.overlayRoot.addChild(overlay);
     const overlayTexts = new Container();
-    this.overlayRoot.addChild(overlayTexts);
+    this.selectionRoot.addChild(overlay, overlayTexts);
+    const hasHighlight = state.highlighted.some((h) => h.schId != null);
+    const selectedSymbols = scene.symbols.filter((sym) => sym.ref && sym.ref === state.selectedRef);
+    // Component focus (BOM/probe): redraw the selected symbol bright above the
+    // dim veil so everything else is dimmed while the part stays readable.
+    if (!hasHighlight) {
+      for (const sym of selectedSymbols) {
+        this.drawSchematicSymbol(overlay, overlayTexts, sym, theme, 1, state.schematicAppearance);
+      }
+    }
+    // Selection outline around symbols matching selectedRef.
+    const color = hexToNum(theme.selection);
+    for (const sym of selectedSymbols) {
+      const b = sym.bbox;
+      const pad = 0.8;
+      overlay
+        .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
+        .stroke({ width: 0.06, color, alpha: 1 });
+    }
+  }
 
+  /** Schematic net-highlight layer. */
+  private applySchematicHighlight(): void {
+    if (!this.scene || this.scene.kind !== 'schematic' || !this.lastState) return;
+    const scene = this.scene;
+    const state = this.lastState;
+    const theme = state.theme;
+    this.clearRoot(this.highlightRoot);
     const highlightMap = new Map<number, string>();
     for (const h of state.highlighted) {
       if (h.schId != null) highlightMap.set(h.schId, h.hex);
     }
     const hasHighlight = highlightMap.size > 0;
-    const selectedSymbols = state.selectedRef
-      ? scene.symbols.filter((sym) => sym.ref && sym.ref === state.selectedRef)
-      : [];
-    const hasComponentSelection = selectedSymbols.length > 0;
-
-    // Component focus (BOM/probe): redraw the selected symbol bright above the
-    // dim veil so everything else is dimmed while the part stays readable.
-    if (!hasHighlight && hasComponentSelection) {
-      for (const sym of selectedSymbols) {
-        this.drawSchematicSymbol(
-          overlay,
-          overlayTexts,
-          sym,
-          theme,
-          1,
-          state.schematicAppearance,
-        );
-      }
-    }
+    if (!hasHighlight) return;
+    const overlay = new Graphics();
+    const overlayTexts = new Container();
+    this.highlightRoot.addChild(overlay, overlayTexts);
 
     if (hasHighlight) {
       const hl = (netId: number | null | undefined): string | null =>
@@ -2578,22 +3004,30 @@ export class SceneViewport {
         }
       }
     }
-
-    // Selection outline around symbols matching selectedRef.
-    if (state.selectedRef) {
-      const color = hexToNum(theme.selection);
-      for (const sym of scene.symbols) {
-        if (!sym.ref || sym.ref !== state.selectedRef) continue;
-        const b = sym.bbox;
-        const pad = 0.8;
-        overlay
-          .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
-          .stroke({ width: 0.06, color, alpha: 1 });
-      }
-    }
   }
 
   // --- PCB rendering -------------------------------------------------
+  private layerItems(tech: string): PcbLayerItems {
+    let items = this.pcbByLayer.get(tech);
+    if (!items) {
+      items = { tracks: [], arcs: [], zones: [], graphics: [], texts: [], pads: [], vias: [] };
+      this.pcbByLayer.set(tech, items);
+    }
+    return items;
+  }
+
+  /** Tile index for an item bbox, or -1 when it belongs in the uncullable bucket. */
+  private tileOf(minx: number, miny: number, maxx: number, maxy: number): number {
+    const grid = this.tileGrid;
+    if (!grid) return -1;
+    if (maxx - minx > grid.tw || maxy - miny > grid.th) return -1;
+    const cx = (minx + maxx) / 2;
+    const cy = (miny + maxy) / 2;
+    const ix = clamp(Math.floor((cx - grid.minx) / grid.tw), 0, grid.n - 1);
+    const iy = clamp(Math.floor((cy - grid.miny) / grid.th), 0, grid.n - 1);
+    return iy * grid.n + ix;
+  }
+
   private buildPcbBase(scene: PcbScene): void {
     const theme = this.lastState?.theme;
     const appearance = this.lastState?.pcbAppearance;
@@ -2614,6 +3048,19 @@ export class SceneViewport {
       }
     }
     this.stackupOrderTopDown = stackupNames;
+
+    // Tile grid over the board extent for static-geometry culling.
+    const ext = scene.extent;
+    const ew = Math.max(1, ext.w);
+    const eh = Math.max(1, ext.h);
+    this.tileGrid = {
+      minx: ext.x,
+      miny: ext.y,
+      tw: ew / PCB_TILE_GRID,
+      th: eh / PCB_TILE_GRID,
+      n: PCB_TILE_GRID,
+    };
+
     // Pad lookup for footprint selection/bboxes and hit tests.
     for (const pad of scene.pads) {
       if (!pad.ref) continue;
@@ -2641,6 +3088,57 @@ export class SceneViewport {
       const names = v.layers.filter((n) => copperSet.has(n));
       this.viaLayers.set(v.id, names.length ? names : ['F.Cu', 'B.Cu'].filter((n) => copperSet.has(n)));
     }
+
+    // Bucket every item by layer once; per-layer builds never scan the board.
+    for (const tr of scene.tracks) this.layerItems(tr.layer).tracks.push(tr);
+    for (const arc of scene.arcs) this.layerItems(arc.layer).arcs.push(arc);
+    for (const z of scene.zones) this.layerItems(z.layer).zones.push(z);
+    for (const gr of scene.graphics) this.layerItems(gr.layer).graphics.push(gr);
+    for (const tx of scene.texts) this.layerItems(tx.layer).texts.push(tx);
+    for (const pad of scene.pads) for (const l of pad.layers) this.layerItems(l).pads.push(pad);
+    for (const v of scene.vias) for (const l of this.viaLayers.get(v.id) || []) this.layerItems(l).vias.push(v);
+
+    // Spatial indexes for hit testing, snapping and label candidates.
+    const gx0 = ext.x - 5;
+    const gy0 = ext.y - 5;
+    const gx1 = ext.x + ext.w + 5;
+    const gy1 = ext.y + ext.h + 5;
+    const mkGrid = (count: number) =>
+      new SpatialGrid(gx0, gy0, gx1, gy1, SpatialGrid.cellSizeFor(gx1 - gx0, gy1 - gy0, count));
+    this.padGrid = mkGrid(scene.pads.length);
+    scene.pads.forEach((pad, i) => {
+      const r = padRadius(pad);
+      this.padGrid!.insert(i, pad.x - r, pad.y - r, pad.x + r, pad.y + r);
+    });
+    this.viaGrid = mkGrid(scene.vias.length);
+    scene.vias.forEach((v, i) => {
+      const r = v.size / 2;
+      this.viaGrid!.insert(i, v.x - r, v.y - r, v.x + r, v.y + r);
+    });
+    this.trackGrid = mkGrid(scene.tracks.length);
+    scene.tracks.forEach((tr, i) => {
+      const hw = tr.width / 2;
+      this.trackGrid!.insert(
+        i,
+        Math.min(tr.start[0], tr.end[0]) - hw,
+        Math.min(tr.start[1], tr.end[1]) - hw,
+        Math.max(tr.start[0], tr.end[0]) + hw,
+        Math.max(tr.start[1], tr.end[1]) + hw,
+      );
+    });
+    this.arcGrid = mkGrid(scene.arcs.length);
+    scene.arcs.forEach((arc, i) => {
+      if (!arc.points.length) return;
+      const bb = pointsBBox(arc.points);
+      const hw = arc.width / 2;
+      this.arcGrid!.insert(i, bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw);
+    });
+    this.textGrid = mkGrid(scene.texts.length);
+    scene.texts.forEach((tx, i) => {
+      if (!tx.text) return;
+      const r = pcbTextRadius(tx);
+      this.textGrid!.insert(i, tx.x - r, tx.y - r, tx.x + r, tx.y + r);
+    });
 
     // Precompute selection/fit/label indexes once per scene build.
     for (const fp of scene.footprints) {
@@ -2675,17 +3173,8 @@ export class SceneViewport {
     for (const arc of scene.arcs) {
       pushTo(this.arcsByNet, arc.net, arc);
       if (arc.points.length) {
-        let minx = Infinity;
-        let miny = Infinity;
-        let maxx = -Infinity;
-        let maxy = -Infinity;
-        for (const [x, y] of arc.points) {
-          if (x < minx) minx = x;
-          if (y < miny) miny = y;
-          if (x > maxx) maxx = x;
-          if (y > maxy) maxy = y;
-        }
-        expandNet(arc.net, minx, miny, maxx, maxy);
+        const bb = pointsBBox(arc.points);
+        expandNet(arc.net, bb[0], bb[1], bb[2], bb[3]);
       }
     }
     for (const v of scene.vias) {
@@ -2696,7 +3185,7 @@ export class SceneViewport {
       pushTo(this.padsByNet, pad.net, pad);
       expandNet(pad.net, pad.x - pad.w / 2, pad.y - pad.h / 2, pad.x + pad.w / 2, pad.y + pad.h / 2);
     }
-    for (const z of scene.zones) pushTo(this.zonesByNet, z.net, z);
+    for (const z of scene.zones) if (!z.keepout) pushTo(this.zonesByNet, z.net, z);
     for (const gr of scene.graphics) {
       const key = gr.footprint;
       if (!key) continue;
@@ -2748,13 +3237,12 @@ export class SceneViewport {
     // Build layer containers lazily but create container shells in order.
     for (const layer of scene.layers) {
       const container = new Container();
-      const zones = new Graphics();
-      const tracks = new Graphics();
-      const vias = new Graphics();
-      const detailVias = new Graphics();
-      const pads = new Graphics();
-      const detailPads = new Graphics();
-      const graphics = new Graphics();
+      const kinds = {} as Record<TileKind, Container>;
+      const tiles = {} as Record<TileKind, Map<number, Graphics>>;
+      for (const k of TILE_KINDS) {
+        kinds[k] = new Container();
+        tiles[k] = new Map();
+      }
       const texts = new Container();
       const textGroups: Record<string, Container> = {
         reference: new Container(),
@@ -2764,18 +3252,23 @@ export class SceneViewport {
         hidden: new Container(),
       };
       for (const g of Object.values(textGroups)) texts.addChild(g);
-      container.addChild(zones, tracks, vias, detailVias, pads, detailPads, graphics, texts);
+      container.addChild(
+        kinds.zones,
+        kinds.tracks,
+        kinds.vias,
+        kinds.detailVias,
+        kinds.pads,
+        kinds.detailPads,
+        kinds.graphics,
+        texts,
+      );
       container.visible = false;
       this.baseRoot.addChild(container);
       this.layerNodes.set(layer.technicalName, {
         container,
-        zones,
-        tracks,
-        vias,
-        detailVias,
-        pads,
-        detailPads,
-        graphics,
+        ...kinds,
+        tiles,
+        tileList: [],
         texts,
         textGroups,
         textItems: [],
@@ -2882,7 +3375,9 @@ export class SceneViewport {
       node.zones.alpha = appearance.zoneMode === 'outline' ? Math.max(0.65, appearance.objectOpacity.zones) : appearance.objectOpacity.zones;
       node.tracks.alpha = appearance.objectOpacity.tracks;
       node.vias.alpha = appearance.objectOpacity.vias;
+      node.detailVias.alpha = appearance.objectOpacity.vias;
       node.pads.alpha = appearance.objectOpacity.pads;
+      node.detailPads.alpha = appearance.objectOpacity.pads;
       node.graphics.alpha = 1;
 
       const filterSig = this.textFilterSig;
@@ -2905,85 +3400,134 @@ export class SceneViewport {
       node.textGroups.other.visible = true;
       node.textGroups.hidden.visible = appearance.filters.hiddenText;
     }
+    this.lastLodScale = this.camera.scale;
     this.applyFeatureLod();
-    this.applyTextLod();
+    this.applyCulling(true);
     return true;
   }
 
   private buildPcbLayerGeometry(
-    scene: PcbScene,
+    _scene: PcbScene,
     tech: string,
     ls: LayerState,
     appearance: PcbAppearance,
     theme: CanvasPalette,
-    node: any,
+    node: PcbLayerNode,
   ): void {
-    const color = hexToNum(ls.color);
-    const zonesG: Graphics = node.zones;
-    const tracksG: Graphics = node.tracks;
-    const viasG: Graphics = node.vias;
-    const detailViasG: Graphics = node.detailVias;
-    const padsG: Graphics = node.pads;
-    const detailPadsG: Graphics = node.detailPads;
-    const graphicsG: Graphics = node.graphics;
-    zonesG.clear();
-    tracksG.clear();
-    viasG.clear();
-    detailViasG.clear();
-    padsG.clear();
-    detailPadsG.clear();
-    graphicsG.clear();
+    const scene = _scene;
+    const items = this.pcbByLayer.get(tech) ?? {
+      tracks: [],
+      arcs: [],
+      zones: [],
+      graphics: [],
+      texts: [],
+      pads: [],
+      vias: [],
+    };
+    // Drop previous tiles.
+    for (const k of TILE_KINDS) {
+      for (const g of node.tiles[k].values()) {
+        try {
+          g.destroy();
+        } catch {}
+      }
+      node.tiles[k].clear();
+      node[k].removeChildren();
+    }
+    node.tileList = [];
     node.detailViaMin = Infinity;
     node.detailPadMin = Infinity;
-    const colorNum = color;
-
-    // Zones (filled or outline).
-    if (appearance.zoneMode === 'outline') {
-      // Draw the clean outer/hole boundaries of the actual filled copper
-      // (same geometry as the filled view), so clearances around pads and
-      // tracks are visible without KiCad's fracture-slit artifacts.
-      for (const z of scene.zones) {
-        if (z.layer !== tech) continue;
-        if (z.points.length < 3) continue;
-        // Teardrops are generated pad/track fillets; their outlines are noisy
-        // at zoom and only meaningful when the copper is actually filled.
-        if (z.teardrop) continue;
-        const stroke = { width: 0.05, color: colorNum, alpha: 1, join: 'round' as const };
-        zonesG.poly(z.points.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
-        if (z.holes?.length) {
-          for (const hole of z.holes) {
-            if (hole.length < 3) continue;
-            zonesG.poly(hole.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
-          }
-        }
+    const colorNum = hexToNum(ls.color);
+    // Content bounds per (kind, tile) for exact culling tests.
+    const bounds = new Map<Graphics, BBox>();
+    const gfxTile = (kind: TileKind, tile: number, minx: number, miny: number, maxx: number, maxy: number): Graphics => {
+      let g = node.tiles[kind].get(tile);
+      if (!g) {
+        g = new Graphics();
+        node.tiles[kind].set(tile, g);
+        node[kind].addChild(g);
+        if (tile >= 0) bounds.set(g, [minx, miny, maxx, maxy]);
+      } else if (tile >= 0) {
+        const bb = bounds.get(g)!;
+        if (minx < bb[0]) bb[0] = minx;
+        if (miny < bb[1]) bb[1] = miny;
+        if (maxx > bb[2]) bb[2] = maxx;
+        if (maxy > bb[3]) bb[3] = maxy;
       }
-    } else if (appearance.zoneMode === 'filled') {
-      for (const z of scene.zones) {
-        if (z.layer !== tech || z.outlineOnly) continue;
+      return g;
+    };
+    const gfx = (kind: TileKind, minx: number, miny: number, maxx: number, maxy: number): Graphics =>
+      gfxTile(kind, this.tileOf(minx, miny, maxx, maxy), minx, miny, maxx, maxy);
+
+    // Zones (filled or outline). Keepouts are rule areas: outline + light
+    // diagonal hatch in either mode, never drawn as copper.
+    if (appearance.zoneMode !== 'hidden') {
+      for (const z of items.zones) {
         if (z.points.length < 3) continue;
-        const flat = z.points.flatMap((p) => [p[0], p[1]]);
-        zonesG.poly(flat, true).fill({ color: colorNum, alpha: 1 });
-        // Cut true holes (extracted from KiCad's fractured fill polygon)
-        // instead of drawing fracture slits as seams.
-        if (z.holes?.length) {
-          for (const hole of z.holes) {
-            if (hole.length < 3) continue;
-            zonesG.poly(hole.flatMap((p) => [p[0], p[1]]), true).cut();
+        const bb = this.zoneBBoxes.get(z.id) ?? pointsBBox(z.points);
+        const target = gfx('zones', bb[0], bb[1], bb[2], bb[3]);
+        if (z.keepout) {
+          const outline = { width: 0.06, color: colorNum, alpha: 1, join: 'round' as const };
+          target.poly(z.points.flatMap((p) => [p[0], p[1]]), true).stroke(outline);
+          const diag = Math.hypot(bb[2] - bb[0], bb[3] - bb[1]);
+          const spacing = clamp(diag / 60, 0.4, 2.5);
+          const segs = hatchPolygon(z.points, spacing, z.holes ?? []);
+          if (segs.length) {
+            for (const [x0, y0, x1, y1] of segs) target.moveTo(x0, y0).lineTo(x1, y1);
+            target.stroke({ width: 0.04, color: colorNum, alpha: 0.45, cap: 'butt' });
+          }
+          continue;
+        }
+        if (appearance.zoneMode === 'outline') {
+          // Draw the clean outer/hole boundaries of the actual filled copper
+          // (same geometry as the filled view), so clearances around pads and
+          // tracks are visible without KiCad's fracture-slit artifacts.
+          // Teardrops are generated pad/track fillets; their outlines are noisy
+          // at zoom and only meaningful when the copper is actually filled.
+          if (z.teardrop) continue;
+          const stroke = { width: 0.05, color: colorNum, alpha: 1, join: 'round' as const };
+          target.poly(z.points.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
+          if (z.holes?.length) {
+            for (const hole of z.holes) {
+              if (hole.length < 3) continue;
+              target.poly(hole.flatMap((p) => [p[0], p[1]]), true).stroke(stroke);
+            }
+          }
+        } else {
+          if (z.outlineOnly) continue;
+          target.poly(z.points.flatMap((p) => [p[0], p[1]]), true).fill({ color: colorNum, alpha: 1 });
+          // Cut true holes (extracted from KiCad's fractured fill polygon)
+          // instead of drawing fracture slits as seams.
+          if (z.holes?.length) {
+            for (const hole of z.holes) {
+              if (hole.length < 3) continue;
+              target.poly(hole.flatMap((p) => [p[0], p[1]]), true).cut();
+            }
           }
         }
       }
     }
 
-    // Tracks grouped by width for batching.
-    const groups = new Map<string, { width: number; items: (typeof scene.tracks)[number][] }>();
-    for (const tr of scene.tracks) {
-      if (tr.layer !== tech) continue;
+    // Tracks grouped by (tile, width) for batching.
+    const groups = new Map<string, { tile: number; width: number; items: PcbTrack[]; bb: BBox }>();
+    for (const tr of items.tracks) {
       if (tr.net == null && tr.width <= 0) continue;
-      const key = tr.width.toFixed(3);
+      const hw = Math.max(0.05, tr.width) / 2;
+      const minx = Math.min(tr.start[0], tr.end[0]) - hw;
+      const miny = Math.min(tr.start[1], tr.end[1]) - hw;
+      const maxx = Math.max(tr.start[0], tr.end[0]) + hw;
+      const maxy = Math.max(tr.start[1], tr.end[1]) + hw;
+      const tile = this.tileOf(minx, miny, maxx, maxy);
+      const key = `${tile}|${tr.width.toFixed(3)}`;
       let g = groups.get(key);
       if (!g) {
-        g = { width: Math.max(0.05, tr.width), items: [] };
+        g = { tile, width: Math.max(0.05, tr.width), items: [], bb: [minx, miny, maxx, maxy] };
         groups.set(key, g);
+      } else {
+        if (minx < g.bb[0]) g.bb[0] = minx;
+        if (miny < g.bb[1]) g.bb[1] = miny;
+        if (maxx > g.bb[2]) g.bb[2] = maxx;
+        if (maxy > g.bb[3]) g.bb[3] = maxy;
       }
       g.items.push(tr);
     }
@@ -2991,100 +3535,81 @@ export class SceneViewport {
       // Chain connected same-width segments into continuous polylines so
       // corners use a single round join instead of overlapping round caps.
       // This keeps translucent layers clean at bends and branches.
+      const target = gfxTile('tracks', g.tile, g.bb[0], g.bb[1], g.bb[2], g.bb[3]);
       const chains = buildTrackChains(g.items);
       for (const chain of chains) {
         if (!chain.length) continue;
-        tracksG.moveTo(chain[0][0], chain[0][1]);
-        for (let i = 1; i < chain.length; i++) tracksG.lineTo(chain[i][0], chain[i][1]);
+        target.moveTo(chain[0][0], chain[0][1]);
+        for (let i = 1; i < chain.length; i++) target.lineTo(chain[i][0], chain[i][1]);
       }
-      tracksG.stroke({ width: g.width, color: colorNum, alpha: 1, cap: 'round', join: 'round' });
+      target.stroke({ width: g.width, color: colorNum, alpha: 1, cap: 'round', join: 'round' });
     }
-    for (const arc of scene.arcs) {
-      if (arc.layer !== tech || arc.points.length < 2) continue;
-      tracksG.moveTo(arc.points[0][0], arc.points[0][1]);
-      for (let i = 1; i < arc.points.length; i++) tracksG.lineTo(arc.points[i][0], arc.points[i][1]);
-      tracksG.stroke({ width: Math.max(0.05, arc.width), color: colorNum, alpha: 1, cap: 'round', join: 'round' });
+    for (const arc of items.arcs) {
+      if (arc.points.length < 2) continue;
+      const bb = pointsBBox(arc.points);
+      const hw = Math.max(0.05, arc.width) / 2;
+      const target = gfx('tracks', bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw);
+      target.moveTo(arc.points[0][0], arc.points[0][1]);
+      for (let i = 1; i < arc.points.length; i++) target.lineTo(arc.points[i][0], arc.points[i][1]);
+      target.stroke({ width: Math.max(0.05, arc.width), color: colorNum, alpha: 1, cap: 'round', join: 'round' });
     }
 
     // Vias that span this layer.
     const holeColor = hexToNum(theme.canvasBg);
-    for (const v of scene.vias) {
-      const vlayers = this.viaLayers.get(v.id) || [];
-      if (!vlayers.includes(tech)) continue;
+    for (const v of items.vias) {
       const r = v.size / 2;
       const dr = Math.max(0.03, v.drill / 2);
       const tiny = v.size < 0.45;
-      const target = tiny ? detailViasG : viasG;
       if (tiny && v.size < node.detailViaMin) node.detailViaMin = v.size;
+      const target = gfx(tiny ? 'detailVias' : 'vias', v.x - r, v.y - r, v.x + r, v.y + r);
       target.poly(circleFlat(v.x, v.y, r, 16), true).fill({ color: colorNum, alpha: 1 });
       if (dr > 0.02) target.poly(circleFlat(v.x, v.y, dr, 12), true).fill({ color: holeColor, alpha: 1 });
     }
 
     // Pads on this layer.
-    for (const pad of scene.pads) {
-      if (!pad.layers.includes(tech)) continue;
-      const shape = pad.shape;
+    for (const pad of items.pads) {
       const padMin = Math.min(pad.w, pad.h);
-      const tiny = padMin < 0.35;
-      const target = tiny ? detailPadsG : padsG;
+      const tiny = padMin < 0.35 && !pad.polygons?.length;
       if (tiny && padMin < node.detailPadMin) node.detailPadMin = padMin;
-      if (shape === 'circle') {
+      const pr = padRadius(pad);
+      const target = gfx(tiny ? 'detailPads' : 'pads', pad.x - pr, pad.y - pr, pad.x + pr, pad.y + pr);
+      if (isCirclePad(pad)) {
         const r = Math.max(pad.w, pad.h) / 2;
         target.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color: colorNum, alpha: 1 });
-        if (pad.drill) {
-          const dr = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
-          target.poly(circleFlat(pad.x, pad.y, dr, 12), true).fill({ color: holeColor, alpha: 1 });
-        }
       } else {
-        let local: number[][];
-        if (shape === 'oval') {
-          const r = Math.min(pad.w, pad.h) / 2;
-          local = padLocalPoints(pad.w, pad.h, r);
-        } else if (shape === 'roundrect') {
-          local = padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) * (pad.roundrectRatio || 0.25));
-        } else {
-          local = padLocalPoints(pad.w, pad.h, 0);
-        }
-        const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-        target.poly(pts, true).fill({ color: colorNum, alpha: 1 });
-        if (pad.drill) {
-          const r = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
-          if (pad.drill.oval) {
-            const localDrill = padLocalPoints(pad.drill.w, pad.drill.h, Math.min(pad.drill.w, pad.drill.h) / 2);
-            const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
-            target.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
-          } else {
-            target.poly(circleFlat(pad.x, pad.y, r, 12), true).fill({ color: holeColor, alpha: 1 });
-          }
-        }
+        for (const pts of padWorldFillPolys(pad)) target.poly(pts, true).fill({ color: colorNum, alpha: 1 });
       }
+      drawPadDrill(target, pad, holeColor);
     }
 
-    // Graphics, footprint lines and silkscreen shapes, batched by width.
-    const graphicStrokeGroups = new Map<string, { width: number; items: typeof scene.graphics }>();
-    for (const gr of scene.graphics) {
-      if (gr.layer !== tech || gr.points.length < 2) continue;
-      const flat = gr.points.flatMap((p) => [p[0], p[1]]);
+    // Graphics, footprint lines and silkscreen shapes, batched by (tile, width).
+    const graphicStrokeGroups = new Map<string, { width: number; target: Graphics; items: PcbGraphic[] }>();
+    for (const gr of items.graphics) {
+      if (gr.points.length < 2) continue;
+      const bb = pointsBBox(gr.points);
+      const width = Math.max(0.06, gr.width || 0.12);
+      const hw = width / 2;
+      const target = gfx('graphics', bb[0] - hw, bb[1] - hw, bb[2] + hw, bb[3] + hw);
       if (gr.fill) {
-        graphicsG.poly(flat, true).fill({ color: colorNum, alpha: 1 });
+        target.poly(gr.points.flatMap((p) => [p[0], p[1]]), true).fill({ color: colorNum, alpha: 1 });
       }
       if (gr.width > 0 || !gr.fill) {
-        const width = Math.max(0.06, gr.width || 0.12);
-        const key = width.toFixed(3);
+        const key = `${target.uid}|${width.toFixed(3)}`;
         let group = graphicStrokeGroups.get(key);
         if (!group) {
-          group = { width, items: [] };
+          group = { width, target, items: [] };
           graphicStrokeGroups.set(key, group);
         }
         group.items.push(gr);
       }
     }
     for (const group of graphicStrokeGroups.values()) {
+      const target = group.target;
       for (const gr of group.items) {
-        graphicsG.moveTo(gr.points[0][0], gr.points[0][1]);
-        for (let i = 1; i < gr.points.length; i++) graphicsG.lineTo(gr.points[i][0], gr.points[i][1]);
+        target.moveTo(gr.points[0][0], gr.points[0][1]);
+        for (let i = 1; i < gr.points.length; i++) target.lineTo(gr.points[i][0], gr.points[i][1]);
       }
-      graphicsG.stroke({
+      target.stroke({
         width: group.width,
         color: colorNum,
         alpha: 1,
@@ -3094,39 +3619,38 @@ export class SceneViewport {
     }
     // Edge.Cuts thickness boost.
     if (tech === 'Edge.Cuts' && scene.boardOutline.length) {
+      const target = gfx('graphics', -Infinity, -Infinity, Infinity, Infinity);
       for (const loop of scene.boardOutline) {
         const flat = loop.flatMap((p) => [p[0], p[1]]);
-        graphicsG.poly(flat, true).stroke({ width: 0.25, color: hexToNum(theme.boardEdge), alpha: 1 });
+        target.poly(flat, true).stroke({ width: 0.25, color: hexToNum(theme.boardEdge), alpha: 1 });
       }
     }
+    for (const [g, bb] of bounds) node.tileList.push({ g, bb });
   }
 
   private buildPcbLayerTexts(
-    scene: PcbScene,
+    _scene: PcbScene,
     tech: string,
     ls: LayerState,
-    appearance: PcbAppearance,
-    theme: CanvasPalette,
-    node: any,
+    _appearance: PcbAppearance,
+    _theme: CanvasPalette,
+    node: PcbLayerNode,
   ): void {
-    for (const group of Object.values(node.textGroups) as Container[]) {
+    for (const group of Object.values(node.textGroups)) {
       const children = [...group.children];
       group.removeChildren();
       for (const c of children) {
         try {
-          c.destroy();
+          // MarkupText / mirror wrappers own Text children: destroy them too.
+          c.destroy({ children: true });
         } catch {}
       }
     }
     const colorHex = ls.color;
     node.textItems = [];
-    for (const tx of scene.texts) {
-      if (tx.layer !== tech || !tx.text) continue;
-      let groupKey = 'other';
-      if (tx.isReference || tx.field === 'Reference') groupKey = 'reference';
-      else if (tx.isValue || tx.field === 'Value') groupKey = 'value';
-      else if (tx.footprint) groupKey = 'footprint';
-      if (tx.hidden) groupKey = 'hidden';
+    for (const tx of this.pcbByLayer.get(tech)?.texts ?? []) {
+      if (!tx.text) continue;
+      const groupKey = pcbTextGroup(tx);
       const group: Container = node.textGroups[groupKey];
       const { ax, ay } = textAnchor(tx.justify || '');
       const fontSize = tx.fontSize || 0.8;
@@ -3157,7 +3681,8 @@ export class SceneViewport {
       }
       // Hide tiny text when its rendered pixel height would be unreadable.
       const thresholdScale = 2.2 / Math.max(0.05, fontSize);
-      node.textItems.push({ node: added, thresholdScale });
+      const r = pcbTextRadius(tx);
+      node.textItems.push({ node: added, thresholdScale, bb: [tx.x - r, tx.y - r, tx.x + r, tx.y + r] });
     }
   }
 
@@ -3170,47 +3695,66 @@ export class SceneViewport {
     }
   }
 
-  private applyTextLod(): void {
-    if (this.kind !== 'pcb') return;
+  /**
+   * Viewport culling of static PCB tiles and text LOD. Cheap rectangle tests,
+   * and a no-op unless the visible world bounds (or zoom) changed.
+   */
+  private applyCulling(force = false): void {
+    if (this.kind !== 'pcb' || !this.layerNodes.size) return;
+    const vb = this.viewportWorldBounds();
+    const mx = (vb.maxx - vb.minx) * 0.1;
+    const my = (vb.maxy - vb.miny) * 0.1;
+    const minx = vb.minx - mx;
+    const maxx = vb.maxx + mx;
+    const miny = vb.miny - my;
+    const maxy = vb.maxy + my;
     const scale = this.camera.scale;
+    const key = `${minx.toFixed(3)}|${miny.toFixed(3)}|${maxx.toFixed(3)}|${maxy.toFixed(3)}|${scale}`;
+    if (!force && key === this.lastCullKey) return;
+    this.lastCullKey = key;
+    const inView = (bb: BBox) => !(bb[2] < minx || bb[0] > maxx || bb[3] < miny || bb[1] > maxy);
     for (const node of this.layerNodes.values()) {
+      for (const { g, bb } of node.tileList) {
+        const v = inView(bb);
+        if (g.visible !== v) g.visible = v;
+      }
       for (const item of node.textItems) {
-        item.node.visible = scale >= item.thresholdScale;
+        const v = scale >= item.thresholdScale && inView(item.bb);
+        if (item.node.visible !== v) item.node.visible = v;
       }
     }
   }
 
-  private applyPcbOverlay(): void {
-    if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) return;
-    const scene = this.scene;
-    const state = this.lastState;
-    const theme = state.theme;
-    if (this.pcbOverlayLabels) this.releaseLabelRoot(this.pcbOverlayLabels);
-    this.clearRoot(this.overlayRoot);
-    const overlay = new Graphics();
-    this.overlayRoot.addChild(overlay);
-    const overlayTexts = new Container();
-    this.overlayRoot.addChild(overlayTexts);
-    this.pcbOverlayLabels = overlayTexts;
-    const highlightMap = new Map<number, string>();
-    const highlightNames = new Map<number, string>();
-    for (const h of state.highlighted) {
-      if (h.pcbId != null) {
-        highlightMap.set(h.pcbId, h.hex);
-        highlightNames.set(h.pcbId, h.name);
-      }
-    }
-    const hasHighlight = highlightMap.size > 0;
-    const selectedFp = state.selectedRef ? this.footprintByRef.get(state.selectedRef) : undefined;
-    const selectedPads = state.selectedRef ? this.padsByFootprint.get(state.selectedRef) || [] : [];
-    const hasComponentSelection = !!selectedFp || selectedPads.length > 0;
+  private pcbVisibleLayers(scene: PcbScene, state: ViewportState): Set<string> {
     const visibleLayers = new Set<string>();
     for (const l of scene.layers) {
       const st = state.pcbAppearance?.layerStates[l.technicalName];
       if (st ? st.visible : l.visible) visibleLayers.add(l.technicalName);
     }
+    return visibleLayers;
+  }
 
-    if (hasHighlight) {
+  /** PCB net-highlight layer (geometry + net-name labels). */
+  private applyPcbHighlight(): void {
+    if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) return;
+    const scene = this.scene;
+    const state = this.lastState;
+    const theme = state.theme;
+    if (this.pcbOverlayLabels) this.releaseLabelRoot(this.pcbOverlayLabels);
+    this.clearRoot(this.highlightRoot);
+    const overlay = new Graphics();
+    this.highlightRoot.addChild(overlay);
+    const overlayTexts = new Container();
+    this.highlightRoot.addChild(overlayTexts);
+    this.pcbOverlayLabels = overlayTexts;
+    this.overlayLabelsSig = '';
+    const highlightMap = new Map<number, string>();
+    for (const h of state.highlighted) {
+      if (h.pcbId != null) highlightMap.set(h.pcbId, h.hex);
+    }
+    const visibleLayers = this.pcbVisibleLayers(scene, state);
+
+    if (highlightMap.size) {
       const hl = (netId: number | null | undefined): string | null =>
         netId != null ? highlightMap.get(netId) ?? null : null;
       const highlightedNetIds = [...highlightMap.keys()];
@@ -3305,192 +3849,193 @@ export class SceneViewport {
         if (!pads) continue;
         for (const pad of pads) {
           if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
-          if (pad.shape === 'circle') {
+          if (isCirclePad(pad)) {
             const r = Math.max(pad.w, pad.h) / 2;
             overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 1 });
             overlay.poly(circleFlat(pad.x, pad.y, r + 0.015, 16), true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
           } else {
-            const local =
-              pad.shape === 'oval'
-                ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
-                : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
-            const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-            overlay.poly(pts, true).fill({ color, alpha: 1 });
-            overlay.poly(pts, true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+            for (const pts of padWorldFillPolys(pad)) {
+              overlay.poly(pts, true).fill({ color, alpha: 1 });
+              overlay.poly(pts, true).stroke({ width: pcbEdgeWidth, color: bright, alpha: 1 });
+            }
           }
         }
       }
-
     }
     this.refreshPcbOverlayLabels();
+  }
 
-    // Selected footprint: tight outline around the footprint body/pads and
-    // highlighted component pads (BOM click / component probe).
-    if (state.selectedRef) {
-      const color = hexToNum(theme.selection);
-      const fp = selectedFp;
-      const selPads = selectedPads;
-      const layerColorHex = (tech: string): string =>
-        state.pcbAppearance?.layerStates[tech]?.color ||
-        this.pcbLayerByTech.get(tech)?.color ||
-        '#c8c8c8';
+  /**
+   * PCB component-selection layer. Kept separate from the net highlight so
+   * selecting a part while a big net (GND) is highlighted never rebuilds the
+   * net geometry, and camera-driven label refreshes never clear these texts.
+   */
+  private applyPcbSelection(): void {
+    if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) return;
+    const state = this.lastState;
+    const scene = this.scene;
+    const theme = state.theme;
+    this.clearRoot(this.selectionRoot);
+    if (!state.selectedRef) return;
+    const overlay = new Graphics();
+    const overlayTexts = new Container();
+    this.selectionRoot.addChild(overlay, overlayTexts);
+    const hasHighlight = state.highlighted.some((h) => h.pcbId != null);
+    const fp = this.footprintByRef.get(state.selectedRef);
+    const selPads = this.padsByFootprint.get(state.selectedRef) || [];
+    const hasComponentSelection = !!fp || selPads.length > 0;
+    const visibleLayers = this.pcbVisibleLayers(scene, state);
+    const color = hexToNum(theme.selection);
+    const layerColorHex = (tech: string): string =>
+      state.pcbAppearance?.layerStates[tech]?.color ||
+      this.pcbLayerByTech.get(tech)?.color ||
+      '#c8c8c8';
 
-      // Component focus without a net highlight: dim everywhere else, and
-      // redraw this footprint's own graphics, texts and pads bright above the
-      // veil so the selected part stays at full brightness.
-      if (!hasHighlight && hasComponentSelection) {
-        const fpId = fp?.id;
-        if (fpId) {
-          for (const gr of this.graphicsByFootprint.get(fpId) || []) {
-            if (!visibleLayers.has(gr.layer) || gr.points.length < 2) continue;
-            const c = hexToNum(layerColorHex(gr.layer));
-            const flat = gr.points.flatMap((p) => [p[0], p[1]]);
-            if (gr.fill) overlay.poly(flat, true).fill({ color: c, alpha: 1 });
-            if (gr.width > 0 || !gr.fill) {
-              overlay.moveTo(gr.points[0][0], gr.points[0][1]);
-              for (let i = 1; i < gr.points.length; i++) overlay.lineTo(gr.points[i][0], gr.points[i][1]);
-              overlay.stroke({
-                width: Math.max(0.06, gr.width || 0.12),
-                color: c,
-                alpha: 1,
-                cap: 'round',
-                join: 'round',
-              });
-            }
-          }
-          const filters = state.pcbAppearance?.filters;
-          for (const tx of this.textsByFootprint.get(fpId) || []) {
-            if (!tx.text || !visibleLayers.has(tx.layer)) continue;
-            let groupKey = 'other';
-            if (tx.isReference || tx.field === 'Reference') groupKey = 'reference';
-            else if (tx.isValue || tx.field === 'Value') groupKey = 'value';
-            else if (tx.footprint) groupKey = 'footprint';
-            if (tx.hidden) groupKey = 'hidden';
-            const allow =
-              groupKey === 'reference'
-                ? filters?.references ?? true
-                : groupKey === 'value'
-                  ? filters?.values ?? true
-                  : groupKey === 'footprint'
-                    ? filters?.footprintText ?? true
-                    : groupKey === 'hidden'
-                      ? filters?.hiddenText ?? true
-                      : true;
-            if (!allow) continue;
-            const { ax, ay } = textAnchor(tx.justify || '');
-            const t = makeText(tx.text, tx.fontSize || 0.8, layerColorHex(tx.layer), {
-              font: FONT_SANS,
-              weight: groupKey === 'reference' ? '600' : '400',
-              ax,
-              ay,
-              rotation: normalizeTextRotation(tx.angle || 0),
+    // Component focus without a net highlight: dim everywhere else, and
+    // redraw this footprint's own graphics, texts and pads bright above the
+    // veil so the selected part stays at full brightness.
+    if (!hasHighlight && hasComponentSelection) {
+      const fpId = fp?.id;
+      if (fpId) {
+        for (const gr of this.graphicsByFootprint.get(fpId) || []) {
+          if (!visibleLayers.has(gr.layer) || gr.points.length < 2) continue;
+          const c = hexToNum(layerColorHex(gr.layer));
+          if (gr.fill) overlay.poly(gr.points.flatMap((p) => [p[0], p[1]]), true).fill({ color: c, alpha: 1 });
+          if (gr.width > 0 || !gr.fill) {
+            overlay.moveTo(gr.points[0][0], gr.points[0][1]);
+            for (let i = 1; i < gr.points.length; i++) overlay.lineTo(gr.points[i][0], gr.points[i][1]);
+            overlay.stroke({
+              width: Math.max(0.06, gr.width || 0.12),
+              color: c,
+              alpha: 1,
+              cap: 'round',
+              join: 'round',
             });
-            if (isMirroredJustify(tx.justify || '')) {
-              const wrap = new Container();
-              wrap.position.set(tx.x, tx.y);
-              wrap.scale.x = -1;
-              wrap.addChild(t);
-              overlayTexts.addChild(wrap);
-            } else {
-              t.position.set(tx.x, tx.y);
-              overlayTexts.addChild(t);
-            }
           }
         }
-        for (const pad of selPads) {
-          const visiblePadLayers = pad.layers
-            .filter((l) => visibleLayers.has(l))
-            .sort(
-              (a, b) =>
-                this.effectiveLayerOrder(b, state.pcbAppearance) -
-                this.effectiveLayerOrder(a, state.pcbAppearance),
-            );
-          if (!visiblePadLayers.length) continue;
-          const padColor = hexToNum(layerColorHex(visiblePadLayers[0]));
-          const holeColor = hexToNum(theme.canvasBg);
-          if (pad.shape === 'circle') {
-            const r = Math.max(pad.w, pad.h) / 2;
-            overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color: padColor, alpha: 1 });
-            if (pad.drill) {
-              const dr = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
-              overlay.poly(circleFlat(pad.x, pad.y, dr, 12), true).fill({ color: holeColor, alpha: 1 });
-            }
-            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
+        const filters = state.pcbAppearance?.filters;
+        for (const tx of this.textsByFootprint.get(fpId) || []) {
+          if (!tx.text || !visibleLayers.has(tx.layer)) continue;
+          const groupKey = pcbTextGroup(tx);
+          const allow =
+            groupKey === 'reference'
+              ? filters?.references ?? true
+              : groupKey === 'value'
+                ? filters?.values ?? true
+                : groupKey === 'footprint'
+                  ? filters?.footprintText ?? true
+                  : groupKey === 'hidden'
+                    ? filters?.hiddenText ?? true
+                    : true;
+          if (!allow) continue;
+          const { ax, ay } = textAnchor(tx.justify || '');
+          const t = makeText(tx.text, tx.fontSize || 0.8, layerColorHex(tx.layer), {
+            font: FONT_SANS,
+            weight: groupKey === 'reference' ? '600' : '400',
+            ax,
+            ay,
+            rotation: normalizeTextRotation(tx.angle || 0),
+          });
+          if (isMirroredJustify(tx.justify || '')) {
+            const wrap = new Container();
+            wrap.position.set(tx.x, tx.y);
+            wrap.scale.x = -1;
+            wrap.addChild(t);
+            overlayTexts.addChild(wrap);
           } else {
-            const local =
-              pad.shape === 'oval'
-                ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
-                : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
-            const pts = transformPoints(local, pad.x, pad.y, pad.angle);
-            overlay.poly(pts, true).fill({ color: padColor, alpha: 1 });
-            if (pad.drill) {
-              const r = Math.max(0.03, Math.min(pad.drill.w, pad.drill.h) / 2);
-              if (pad.drill.oval) {
-                const localDrill = padLocalPoints(
-                  pad.drill.w,
-                  pad.drill.h,
-                  Math.min(pad.drill.w, pad.drill.h) / 2,
-                );
-                const dpts = transformPoints(localDrill, pad.x, pad.y, pad.angle);
-                overlay.poly(dpts, true).fill({ color: holeColor, alpha: 1 });
-              } else {
-                overlay.poly(circleFlat(pad.x, pad.y, r, 12), true).fill({ color: holeColor, alpha: 1 });
-              }
-            }
-            overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
+            t.position.set(tx.x, tx.y);
+            overlayTexts.addChild(t);
           }
         }
-      } else if (hasHighlight) {
-        // A net highlight is already drawn on top of the dimmed scene; add
-        // only a tint/outline on the selected footprint's pads so we don't
-        // cover highlighted net geometry.
-        for (const pad of selPads) {
-          if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
-          if (pad.shape === 'circle') {
-            const r = Math.max(pad.w, pad.h) / 2;
-            overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 0.18 });
-            overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
-          } else {
-            const local =
-              pad.shape === 'oval'
-                ? padLocalPoints(pad.w, pad.h, Math.min(pad.w, pad.h) / 2)
-                : padLocalPoints(pad.w, pad.h, pad.shape === 'roundrect' ? Math.min(pad.w, pad.h) * pad.roundrectRatio : 0);
-            const pts = transformPoints(local, pad.x, pad.y, pad.angle);
+      }
+      const holeColor = hexToNum(theme.canvasBg);
+      for (const pad of selPads) {
+        const visiblePadLayers = pad.layers
+          .filter((l) => visibleLayers.has(l))
+          .sort(
+            (a, b) =>
+              this.effectiveLayerOrder(b, state.pcbAppearance) -
+              this.effectiveLayerOrder(a, state.pcbAppearance),
+          );
+        if (!visiblePadLayers.length) continue;
+        const padColor = hexToNum(layerColorHex(visiblePadLayers[0]));
+        if (isCirclePad(pad)) {
+          const r = Math.max(pad.w, pad.h) / 2;
+          overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color: padColor, alpha: 1 });
+          drawPadDrill(overlay, pad, holeColor);
+          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
+        } else {
+          const polys = padWorldFillPolys(pad);
+          for (const pts of polys) overlay.poly(pts, true).fill({ color: padColor, alpha: 1 });
+          drawPadDrill(overlay, pad, holeColor);
+          for (const pts of polys) overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
+        }
+      }
+    } else if (hasHighlight) {
+      // A net highlight is already drawn on top of the dimmed scene; add
+      // only a tint/outline on the selected footprint's pads so we don't
+      // cover highlighted net geometry.
+      for (const pad of selPads) {
+        if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+        if (isCirclePad(pad)) {
+          const r = Math.max(pad.w, pad.h) / 2;
+          overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 0.18 });
+          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
+        } else {
+          for (const pts of padWorldFillPolys(pad)) {
             overlay.poly(pts, true).fill({ color, alpha: 0.18 });
             overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
           }
         }
       }
-      let minx = Infinity;
-      let miny = Infinity;
-      let maxx = -Infinity;
-      let maxy = -Infinity;
-      if (fp?.bbox) {
-        minx = fp.bbox.x;
-        miny = fp.bbox.y;
-        maxx = fp.bbox.x + fp.bbox.w;
-        maxy = fp.bbox.y + fp.bbox.h;
-      } else if (selPads.length) {
-        for (const p of selPads) {
-          const rad = Math.hypot(p.w / 2, p.h / 2);
-          minx = Math.min(minx, p.x - rad);
-          miny = Math.min(miny, p.y - rad);
-          maxx = Math.max(maxx, p.x + rad);
-          maxy = Math.max(maxy, p.y + rad);
-        }
-      } else if (fp) {
-        minx = fp.x - 2;
-        miny = fp.y - 2;
-        maxx = fp.x + 2;
-        maxy = fp.y + 2;
-      }
-      if (minx !== Infinity) {
-        const pad = 0.35;
-        overlay
-          .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7)
-          .stroke({ width: 0.12, color, alpha: 1 });
-      }
     }
+    let minx = Infinity;
+    let miny = Infinity;
+    let maxx = -Infinity;
+    let maxy = -Infinity;
+    if (fp?.bbox) {
+      minx = fp.bbox.x;
+      miny = fp.bbox.y;
+      maxx = fp.bbox.x + fp.bbox.w;
+      maxy = fp.bbox.y + fp.bbox.h;
+    } else if (selPads.length) {
+      for (const p of selPads) {
+        const rad = padRadius(p);
+        minx = Math.min(minx, p.x - rad);
+        miny = Math.min(miny, p.y - rad);
+        maxx = Math.max(maxx, p.x + rad);
+        maxy = Math.max(maxy, p.y + rad);
+      }
+    } else if (fp) {
+      minx = fp.x - 2;
+      miny = fp.y - 2;
+      maxx = fp.x + 2;
+      maxy = fp.y + 2;
+    }
+    if (minx !== Infinity) {
+      const pad = 0.35;
+      overlay
+        .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7)
+        .stroke({ width: 0.12, color, alpha: 1 });
+    }
+  }
+
+  /** Track-label inputs: everything that affects labels except opacities. */
+  private trackLabelAppearanceSig(appearance?: PcbAppearance | null): string {
+    if (!appearance) return '';
+    const layers = Object.keys(appearance.layerStates)
+      .sort()
+      .map((k) => {
+        const s = appearance.layerStates[k];
+        return `${k}:${s.visible ? 1 : 0}:${s.color}`;
+      })
+      .join(',');
+    return [
+      appearance.activeSide,
+      appearance.activeLayer || '',
+      appearance.filters.trackNetNames === false ? 0 : 1,
+      layers,
+    ].join('|');
   }
 
   private applyStateToScene(state: ViewportState, forceOverlay = false): void {
@@ -3503,10 +4048,16 @@ export class SceneViewport {
       const hasComponentSelection =
         !!state.selectedRef && scene.symbols.some((sym) => sym.ref && sym.ref === state.selectedRef);
       if (this.setDim(hasHighlight || hasComponentSelection)) overlayDirty = true;
-      const sig = this.overlaySignature(state);
-      if (forceOverlay || sig !== this.overlaySig) {
-        this.overlaySig = sig;
-        this.applySchematicOverlay();
+      const hSig = this.highlightSignature(state);
+      if (forceOverlay || hSig !== this.highlightSig) {
+        this.highlightSig = hSig;
+        this.applySchematicHighlight();
+        overlayDirty = true;
+      }
+      const sSig = this.selectionSignature(state);
+      if (forceOverlay || sSig !== this.selectionSig) {
+        this.selectionSig = sSig;
+        this.applySchematicSelection();
         overlayDirty = true;
       }
     } else {
@@ -3517,16 +4068,24 @@ export class SceneViewport {
       const hasHighlight = state.highlighted.some((h) => h.pcbId != null);
       const hasComponentSelection =
         !!state.selectedRef &&
-        (scene.footprints.some((f) => f.ref === state.selectedRef) ||
+        (this.footprintByRef.has(state.selectedRef) ||
           (this.padsByFootprint.get(state.selectedRef)?.length ?? 0) > 0);
       if (this.setDim(hasHighlight || hasComponentSelection)) overlayDirty = true;
-      const sig = this.overlaySignature(state);
-      if (forceOverlay || sig !== this.overlaySig) {
-        this.overlaySig = sig;
-        this.applyPcbOverlay();
+      const hSig = this.highlightSignature(state);
+      if (forceOverlay || hSig !== this.highlightSig) {
+        this.highlightSig = hSig;
+        this.applyPcbHighlight();
         overlayDirty = true;
       }
-      const labelInputs = `${scene.revision}|${state.resolvedTheme}|${this.pcbAppearanceSig}`;
+      const sSig = this.selectionSignature(state);
+      if (forceOverlay || sSig !== this.selectionSig) {
+        this.selectionSig = sSig;
+        this.applyPcbSelection();
+        overlayDirty = true;
+      }
+      // Opacity-only changes never rebuild track/pad net labels.
+      this.trackLabelAppearance = this.trackLabelAppearanceSig(appearance);
+      const labelInputs = `${scene.revision}|${state.resolvedTheme}|${this.trackLabelAppearance}`;
       if (labelInputs !== this.lastTrackLabelInputs) {
         this.lastTrackLabelInputs = labelInputs;
         this.scheduleTrackLabels(0);
@@ -3653,21 +4212,7 @@ export class SceneViewport {
   }
 
   private padHit(pad: PcbPad, x: number, y: number, tol: number): boolean {
-    if (pad.shape === 'circle') {
-      const r = Math.max(pad.w, pad.h) / 2 + tol;
-      return Math.hypot(x - pad.x, y - pad.y) <= r;
-    }
-    const rad = (-pad.angle * Math.PI) / 180;
-    const dx = x - pad.x;
-    const dy = y - pad.y;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-    // Inverse of transformPoints rotation.
-    const lx = dx * c - dy * s;
-    const ly = dx * s + dy * c;
-    const hw = pad.w / 2 + tol;
-    const hh = pad.h / 2 + tol;
-    return Math.abs(lx) <= hw && Math.abs(ly) <= hh;
+    return padHitTest(pad, x, y, tol);
   }
 
   private layerVisible(tech: string): boolean {
@@ -3709,8 +4254,18 @@ export class SceneViewport {
       }
     };
 
+    const ids: number[] = [];
+    const near = (grid: SpatialGrid | null, count: number, pad: number): number[] => {
+      ids.length = 0;
+      if (!grid) {
+        for (let i = 0; i < count; i++) ids.push(i);
+        return ids;
+      }
+      return grid.query(x - pad, y - pad, x + pad, y + pad, ids);
+    };
     // Pads (same-layer reverse order so later-drawn pads win ties).
-    for (let i = scene.pads.length - 1; i >= 0; i--) {
+    const padIds = near(this.padGrid, scene.pads.length, tol).sort((a, b) => b - a);
+    for (const i of padIds) {
       const pad = scene.pads[i];
       if (!this.padHit(pad, x, y, tol)) continue;
       consider(
@@ -3728,16 +4283,19 @@ export class SceneViewport {
       );
     }
     // Vias.
-    for (const v of scene.vias) {
+    const viaIds = near(this.viaGrid, scene.vias.length, tol).sort((a, b) => a - b);
+    for (const i of viaIds) {
+      const v = scene.vias[i];
       if (Math.hypot(x - v.x, y - v.y) > v.size / 2 + tol) continue;
       const vlayers = this.viaLayers.get(v.id) || v.layers;
+      const vt = v.viaType && v.viaType !== 'through' ? ` (${v.viaType})` : '';
       consider(
         {
           kind: 'via',
           netId: v.net,
           netName: v.netName,
           layer: vlayers[0],
-          label: `Via${v.netName ? ' · ' + v.netName : ''}`,
+          label: `Via${vt}${v.netName ? ' · ' + v.netName : ''}`,
           item: v,
         },
         vlayers,
@@ -3745,7 +4303,9 @@ export class SceneViewport {
       );
     }
     // Tracks.
-    for (const tr of scene.tracks) {
+    const trackIds = near(this.trackGrid, scene.tracks.length, tol).sort((a, b) => a - b);
+    for (const i of trackIds) {
+      const tr = scene.tracks[i];
       if (distPointSegment(x, y, tr.start[0], tr.start[1], tr.end[0], tr.end[1]) > tr.width / 2 + tol) continue;
       consider(
         {
@@ -3761,7 +4321,9 @@ export class SceneViewport {
       );
     }
     // Arcs.
-    for (const arc of scene.arcs) {
+    const arcIds = near(this.arcGrid, scene.arcs.length, tol).sort((a, b) => a - b);
+    for (const ai of arcIds) {
+      const arc = scene.arcs[ai];
       if (arc.points.length < 2) continue;
       for (let i = 0; i < arc.points.length - 1; i++) {
         const a = arc.points[i];
@@ -3785,22 +4347,15 @@ export class SceneViewport {
     }
     // Texts (for selecting footprints by their reference text).
     const filters = appearance?.filters;
-    for (let i = scene.texts.length - 1; i >= 0; i--) {
+    const textIds = near(this.textGrid, scene.texts.length, tol).sort((a, b) => b - a);
+    for (const i of textIds) {
       const tx = scene.texts[i];
+      if (!tx.text) continue;
       if (tx.hidden && !filters?.hiddenText) continue;
       if ((tx.isReference || tx.field === 'Reference') && !filters?.references) continue;
       if ((tx.isValue || tx.field === 'Value') && !filters?.values) continue;
       if (tx.footprint && tx.field !== 'Reference' && tx.field !== 'Value' && !filters?.footprintText) continue;
-      const h = (tx.fontSize || 0.8) * 0.75 + tol;
-      const w = Math.max(0.8, tx.text.length * (tx.fontSize || 0.8) * 0.55) + tol;
-      const rad = normalizeTextRotation(tx.angle || 0);
-      const dx = x - tx.x;
-      const dy = y - tx.y;
-      const c = Math.cos(rad);
-      const s = Math.sin(rad);
-      const lx = dx * c - dy * s;
-      const ly = dx * s + dy * c;
-      if (Math.abs(lx) <= w && Math.abs(ly) <= h) {
+      if (pcbTextHit(tx, x, y, tol)) {
         consider({ kind: 'text', ref: tx.ref, layer: tx.layer, label: tx.text, item: tx }, [tx.layer], 6);
       }
     }
@@ -3817,7 +4372,7 @@ export class SceneViewport {
               netId: z.net,
               netName: z.netName,
               layer: z.layer,
-              label: `Zone${z.netName ? ' · ' + z.netName : ''}`,
+              label: z.keepout ? 'Keepout area' : `Zone${z.netName ? ' · ' + z.netName : ''}`,
               item: z,
             },
             [z.layer],
@@ -3836,6 +4391,7 @@ export class SceneViewport {
     if (!bb) return;
     const [minx, miny, maxx, maxy] = bb;
     this.camera.fit({ x: minx, y: miny, w: Math.max(4, maxx - minx), h: Math.max(4, maxy - miny) }, this.width, this.height, 70);
+    this.autoFit = false;
     cameraCache.set(this.sceneKey, this.camera.clone());
     this.applyCamera();
   }
@@ -3869,6 +4425,7 @@ export class SceneViewport {
       this.height,
       68,
     );
+    this.autoFit = false;
     cameraCache.set(this.sceneKey, this.camera.clone());
     this.applyCamera();
   }

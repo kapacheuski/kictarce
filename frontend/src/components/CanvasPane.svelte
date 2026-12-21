@@ -127,14 +127,19 @@
     else if (ref) viewport.fitToRef(ref);
   });
 
+  /** Panes stay mounted while hidden; global shortcuts only act on visible ones. */
+  function paneShown(): boolean {
+    return app.viewMode === 'split' || app.viewMode === kind;
+  }
+
   function handleFitAll() {
-    if (!viewport) return;
+    if (!viewport || !paneShown()) return;
     if (app.viewMode === 'split' && app.activePane !== kind) return;
     viewport.fitScene();
   }
 
   function handleFitHighlight() {
-    if (!viewport) return;
+    if (!viewport || !paneShown()) return;
     if (app.viewMode === 'split' && app.activePane !== kind) return;
     const ids = new Set<number>();
     for (const h of app.highlighted) {
@@ -146,7 +151,7 @@
 
   function handleRevealRef(e: Event) {
     const ref = (e as CustomEvent).detail?.ref as string | undefined;
-    if (ref && viewport) viewport.fitToRef(ref);
+    if (ref && viewport && paneShown()) viewport.fitToRef(ref);
   }
 
   async function copyLink() {
@@ -189,6 +194,9 @@
     if (destroyed) return;
     initialized = true;
     await tick();
+    // The component may have been destroyed while awaiting the tick; never
+    // register window listeners after onDestroy has already run.
+    if (destroyed) return;
     vp.applyState(currentState());
     vp.setScene(kind === 'schematic' ? app.schScene : app.pcbScene);
     window.addEventListener('kv-fit-all', handleFitAll);

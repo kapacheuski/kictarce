@@ -270,7 +270,7 @@
                       <input
                         type="color"
                         value={cssColorToHex(st.color, layer.color)}
-                        oninput={(e) => app.setLayerColor(layer.technicalName, (e.currentTarget as HTMLInputElement).value)}
+                        onchange={(e) => app.setLayerColor(layer.technicalName, (e.currentTarget as HTMLInputElement).value)}
                         title="Layer color"
                       />
                     </span>

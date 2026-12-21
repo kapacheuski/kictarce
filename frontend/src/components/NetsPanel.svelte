@@ -19,25 +19,50 @@
     matched: 'name' | 'pins' | 'normalized' | null;
   }
 
-  const rows = $derived.by<NetRow[]>(() => {
+  // Base rows depend only on scenes / link map / scope; filtering is a
+  // separate derived so typing in the filter never rebuilds the join.
+  const baseRows = $derived.by<NetRow[]>(() => {
     const pcbScene = app.pcbScene;
     const schScene = app.schScene;
     const lm = app.linkMap;
+    const scope = app.netScope;
     const result: NetRow[] = [];
     const seenKeys = new Set<string>();
     const linkEntries = lm ? Object.values(lm.nets) : [];
+    // O(1) lookups instead of repeated linear finds.
+    const linkByPcbId = new Map<number, (typeof linkEntries)[number]>();
+    const linkByPcbName = new Map<string, (typeof linkEntries)[number]>();
+    const linkBySchId = new Map<number, (typeof linkEntries)[number]>();
+    const linkBySchName = new Map<string, (typeof linkEntries)[number]>();
+    for (const l of linkEntries) {
+      if (l.pcbNetId != null && !linkByPcbId.has(l.pcbNetId)) linkByPcbId.set(l.pcbNetId, l);
+      if (l.pcbName != null && !linkByPcbName.has(l.pcbName)) linkByPcbName.set(l.pcbName, l);
+      if (l.schematicNetId != null && !linkBySchId.has(l.schematicNetId)) linkBySchId.set(l.schematicNetId, l);
+      if (l.schematicName != null && !linkBySchName.has(l.schematicName)) linkBySchName.set(l.schematicName, l);
+    }
+    const pcbNetById = new Map<number, NonNullable<typeof pcbScene>['nets'][number]>();
+    const pcbNetByName = new Map<string, NonNullable<typeof pcbScene>['nets'][number]>();
+    for (const n of pcbScene?.nets ?? []) {
+      if (!pcbNetById.has(n.id)) pcbNetById.set(n.id, n);
+      if (!pcbNetByName.has(n.name)) pcbNetByName.set(n.name, n);
+    }
+    const rowBySchId = new Map<number, NetRow>();
+    const rowByKey = new Map<string, NetRow>();
+    const addRow = (row: NetRow) => {
+      result.push(row);
+      if (row.schId != null && !rowBySchId.has(row.schId)) rowBySchId.set(row.schId, row);
+      if (!rowByKey.has(row.key)) rowByKey.set(row.key, row);
+    };
 
-    if (pcbScene && app.netScope !== 'schematic') {
+    if (pcbScene && scope !== 'schematic') {
       for (const net of pcbScene.nets) {
-        const link =
-          linkEntries.find((l) => l.pcbNetId === net.id) ||
-          linkEntries.find((l) => l.pcbName === net.name);
+        const link = linkByPcbId.get(net.id) || linkByPcbName.get(net.name);
         const name = link?.schematicName || net.name;
         const key = link?.schematicName || net.name;
         const seenKey = key + '|' + (link?.schematicNetId ?? net.id);
         if (seenKeys.has(seenKey)) continue;
         seenKeys.add(seenKey);
-        result.push({
+        addRow({
           key,
           name,
           pcbName: net.name,
@@ -55,15 +80,12 @@
       }
     }
 
-    if (schScene && app.netScope !== 'pcb') {
+    if (schScene && scope !== 'pcb') {
       for (const net of schScene.nets) {
-        const existing = result.find((r) => r.schId === net.id || r.key === net.name);
-        const link =
-          linkEntries.find((l) => l.schematicNetId === net.id) ||
-          linkEntries.find((l) => l.schematicName === net.name);
+        const existing = rowBySchId.get(net.id) || rowByKey.get(net.name);
+        const link = linkBySchId.get(net.id) || linkBySchName.get(net.name);
         const pcbNet =
-          (link?.pcbNetId != null ? pcbScene?.nets.find((n) => n.id === link.pcbNetId) : null) ||
-          pcbScene?.nets.find((n) => n.name === net.name);
+          (link?.pcbNetId != null ? pcbNetById.get(link.pcbNetId) : null) || pcbNetByName.get(net.name);
         if (existing) {
           // Fill routing stats from matching PCB net where the key matched.
           if (pcbNet) {
@@ -76,7 +98,7 @@
           }
           continue;
         }
-        result.push({
+        addRow({
           key: net.name,
           name: net.name,
           pcbName: pcbNet?.name ?? null,
@@ -93,20 +115,86 @@
         });
       }
     }
+    return result.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  });
 
-    // If only PCB rows requested, still enrich from schematic name via link handled above.
+  const rows = $derived.by<NetRow[]>(() => {
     const q = app.netFilter.trim().toLowerCase();
-    return result
-      .filter((r) => {
-        if (app.netClassFilter && r.className !== app.netClassFilter) return false;
-        if (!q) return true;
-        return (
-          r.name.toLowerCase().includes(q) ||
-          (r.pcbName || '').toLowerCase().includes(q) ||
-          r.className.toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    const cls = app.netClassFilter;
+    if (!q && !cls) return baseRows;
+    return baseRows.filter((r) => {
+      if (cls && r.className !== cls) return false;
+      if (!q) return true;
+      return (
+        r.name.toLowerCase().includes(q) ||
+        (r.pcbName || '').toLowerCase().includes(q) ||
+        r.className.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  // --- simple fixed-row-height windowing for large net lists ---------
+  const VIRTUAL_THRESHOLD = 250;
+  const OVERSCAN = 12;
+  let bodyEl: HTMLDivElement | undefined = $state();
+  let listEl: HTMLDivElement | undefined = $state();
+  let rowStep = $state(40);
+  let scrollTop = $state(0);
+  let viewHeight = $state(800);
+  let listOffset = $state(0);
+  let scrollRaf: number | null = null;
+  const virtual = $derived(rows.length > VIRTUAL_THRESHOLD);
+
+  function measureViewport() {
+    if (!bodyEl) return;
+    scrollTop = bodyEl.scrollTop;
+    viewHeight = bodyEl.clientHeight || 800;
+    if (listEl) {
+      const br = bodyEl.getBoundingClientRect();
+      const lr = listEl.getBoundingClientRect();
+      listOffset = lr.top - br.top + bodyEl.scrollTop;
+    }
+  }
+
+  function onBodyScroll() {
+    if (!virtual || scrollRaf != null) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      measureViewport();
+    });
+  }
+
+  const windowRange = $derived.by(() => {
+    if (!virtual) return { start: 0, end: rows.length };
+    const step = Math.max(8, rowStep);
+    const first = Math.floor((scrollTop - listOffset) / step) - OVERSCAN;
+    const count = Math.ceil(viewHeight / step) + OVERSCAN * 2;
+    const start = Math.max(0, Math.min(rows.length, first));
+    return { start, end: Math.min(rows.length, start + count) };
+  });
+  const visibleRows = $derived(virtual ? rows.slice(windowRange.start, windowRange.end) : rows);
+
+  $effect(() => {
+    // Re-measure the row pitch and viewport whenever the windowed list changes.
+    void visibleRows;
+    if (!virtual || !listEl) return;
+    const rowsEls = listEl.querySelectorAll<HTMLElement>('.net-row');
+    if (rowsEls.length >= 2) {
+      const step = rowsEls[1].offsetTop - rowsEls[0].offsetTop;
+      if (step > 8 && Math.abs(step - rowStep) > 0.5) rowStep = step;
+    }
+    measureViewport();
+  });
+
+  $effect(() => {
+    if (!bodyEl) return;
+    const ro = new ResizeObserver(() => measureViewport());
+    ro.observe(bodyEl);
+    return () => {
+      ro.disconnect();
+      if (scrollRaf != null) cancelAnimationFrame(scrollRaf);
+      scrollRaf = null;
+    };
   });
 
   const classOptions = $derived.by(() => {
@@ -203,14 +291,21 @@
   </button>
 {/if}
 
-<div class="right-panel-body">
+<div class="right-panel-body" bind:this={bodyEl} onscroll={onBodyScroll}>
   {#if !app.pcbScene && !app.schScene}
     <div class="empty-state"><strong>No nets yet</strong>Load a project with a schematic or board.</div>
   {:else if !rows.length}
     <div class="empty-state"><strong>No matching nets</strong>Try a different name or class filter.</div>
   {:else}
-    <div class="net-list">
-      {#each rows as row (row.key + '|' + (row.schId ?? '') + '|' + (row.pcbId ?? ''))}
+    <div
+      class="net-list"
+      class:virtual
+      bind:this={listEl}
+      style={virtual
+        ? `padding-top: ${windowRange.start * rowStep}px; padding-bottom: ${Math.max(0, rows.length - windowRange.end) * rowStep}px;`
+        : ''}
+    >
+      {#each visibleRows as row (row.key + '|' + (row.schId ?? '') + '|' + (row.pcbId ?? ''))}
         {@const hi = isHighlighted(row)}
         <button
           class="net-row"
@@ -259,3 +354,11 @@
     </div>
   {/if}
 </div>
+
+<style>
+  /* Windowed list: keep every row one line high so the pitch is constant. */
+  .net-list.virtual :global(.net-meta) {
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+</style>

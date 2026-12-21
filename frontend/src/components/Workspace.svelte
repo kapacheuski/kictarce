@@ -35,6 +35,8 @@
     window.addEventListener('pointerup', onUp);
   }
 
+  const split = $derived(app.viewMode !== 'schematic' && app.viewMode !== 'pcb');
+
   function resetDivider() {
     app.divider = 0.5;
   }
@@ -46,24 +48,23 @@
   class:split-horizontal={app.viewMode === 'split' && app.splitOrientation === 'horizontal'}
   bind:this={workspaceEl}
 >
-  {#if app.viewMode === 'schematic'}
-    <div class="pane-wrap single" class:active-pane={app.activePane === 'schematic'}>
-      <CanvasPane kind="schematic" />
-    </div>
-  {:else if app.viewMode === 'pcb'}
-    <div class="pane-wrap single" class:active-pane={app.activePane === 'pcb'}>
-      <CanvasPane kind="pcb" />
-    </div>
-  {:else}
-    <div
-      class="pane-wrap left top"
-      class:active-pane={app.activePane === 'schematic'}
-      style={app.splitOrientation === 'vertical'
-        ? `flex: 0 0 calc(${app.divider * 100}% - 4px)`
-        : `flex: 0 0 calc(${app.divider * 100}% - 4px)`}
-    >
-      <CanvasPane kind="schematic" />
-    </div>
+  <!--
+    Both panes stay mounted and are hidden with CSS when not shown, so
+    switching view mode never tears down / recreates WebGL contexts and the
+    built scenes survive the switch.
+  -->
+  <div
+    class="pane-wrap"
+    class:single={app.viewMode === 'schematic'}
+    class:left={split}
+    class:top={split}
+    class:pane-hidden={app.viewMode === 'pcb'}
+    class:active-pane={app.activePane === 'schematic'}
+    style={split ? `flex: 0 0 calc(${app.divider * 100}% - 4px)` : ''}
+  >
+    <CanvasPane kind="schematic" />
+  </div>
+  {#if split}
     <div
       class="split-divider"
       class:dragging
@@ -75,8 +76,22 @@
     >
       <span class="grip"></span>
     </div>
-    <div class="pane-wrap right bottom pane-fill" class:active-pane={app.activePane === 'pcb'}>
-      <CanvasPane kind="pcb" />
-    </div>
   {/if}
+  <div
+    class="pane-wrap"
+    class:single={app.viewMode === 'pcb'}
+    class:right={split}
+    class:bottom={split}
+    class:pane-fill={split}
+    class:pane-hidden={app.viewMode === 'schematic'}
+    class:active-pane={app.activePane === 'pcb'}
+  >
+    <CanvasPane kind="pcb" />
+  </div>
 </div>
+
+<style>
+  .pane-hidden {
+    display: none;
+  }
+</style>
