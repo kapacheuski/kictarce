@@ -386,7 +386,9 @@ def test_component_footprint_resolution(libs):
         "libraryName": "ULS_Test",
         "name": "R_Test",
         "source": "uls",
+        "caseMismatch": False,
     }
+    assert not info["footprint"].get("caseMismatch")
     stock = C.component_info(cat, "uls:symbol:ULS_Test", "Stock")["footprint"]
     assert stock["status"] == "ok" and stock["target"]["libraryId"] == "kicad:footprint:Resistor_SMD"
     assert C.component_info(cat, "uls:symbol:ULS_Test", "NoFp")["footprint"]["status"] == "empty"
@@ -420,7 +422,14 @@ def test_footprint_users_reverse_lookup(libs):
     assert "kicad" not in res["scope"]
     # KiCad stock symbols only count once they are indexed.
     assert C.footprint_users(cat, "Resistor_SMD", "R_0603")["users"] == [
-        {"libraryId": "uls:symbol:ULS_Test", "library": "ULS_Test", "name": "Stock", "source": "uls"}
+        {
+            "libraryId": "uls:symbol:ULS_Test",
+            "library": "ULS_Test",
+            "name": "Stock",
+            "source": "uls",
+            "footprintRef": "Resistor_SMD:R_0603",
+            "caseMismatch": False,
+        }
     ]
     C.search(cat, "R", "symbol", sources=["kicad"])
     users = C.footprint_users(cat, "Resistor_SMD", "R_0603")
@@ -442,3 +451,31 @@ def test_component_api(libs):
         r = client.get("/api/catalog/footprint-users", params={"ref": "Local:P1"})
         assert r.status_code == 200 and r.json()["users"][0]["name"] == "P1"
         assert client.get("/api/catalog/footprint-users", params={"ref": "bad"}).status_code == 400
+
+
+def test_footprint_lookup_ignores_case(libs):
+    symdir = libs["kicad_lib"] / "symbols" / "ULS_Test.kicad_symdir"
+    (symdir / "UpperLib.kicad_sym").write_text(_symfile(_sym("UpperLib", "ULS_TEST:R_Test")))
+    (symdir / "LowerFp.kicad_sym").write_text(_symfile(_sym("LowerFp", "ULS_Test:r_test")))
+    (symdir / "StillBad.kicad_sym").write_text(_symfile(_sym("StillBad", "uls_test:NotThere")))
+    cat = _catalog(libs)
+
+    for name in ("UpperLib", "LowerFp"):
+        fp = C.component_info(cat, "uls:symbol:ULS_Test", name)["footprint"]
+        assert fp["status"] == "ok", name
+        assert fp["caseMismatch"] is True
+        assert fp["target"]["libraryName"] == "ULS_Test" and fp["target"]["name"] == "R_Test"
+        assert "ignoring case" in fp["message"]
+    bad = C.component_info(cat, "uls:symbol:ULS_Test", "StillBad")["footprint"]
+    assert bad["status"] == "footprint_not_found"
+
+    issues = C.run_checks(cat, ["uls"])["issues"]
+    by_item = {(i["item"], i["kind"]): i for i in issues}
+    assert by_item[("UpperLib", "footprint_case_mismatch")]["severity"] == "warning"
+    assert by_item[("LowerFp", "footprint_case_mismatch")]["severity"] == "warning"
+    assert ("StillBad", "footprint_not_found") in by_item
+    assert not any(i["item"] in ("UpperLib", "LowerFp") and i["severity"] == "error" for i in issues)
+
+    users = C.footprint_users(cat, "ULS_Test", "R_Test")["users"]
+    flagged = {u["name"]: u["caseMismatch"] for u in users}
+    assert flagged["UpperLib"] is True and flagged["LowerFp"] is True and flagged["R_Test"] is False

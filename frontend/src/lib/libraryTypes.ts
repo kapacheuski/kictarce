@@ -344,6 +344,8 @@ export interface FootprintTarget {
   libraryName: string;
   name: string;
   source: string;
+  /** Matched only ignoring case (KiCad would not find it). */
+  caseMismatch?: boolean;
 }
 
 export interface FootprintResolution {
@@ -352,6 +354,8 @@ export interface FootprintResolution {
   message: string;
   target: FootprintTarget | null;
   alternatives: FootprintTarget[];
+  /** The footprint was found only ignoring case; `message` explains. */
+  caseMismatch?: boolean;
 }
 
 export interface ComponentInfo {
@@ -372,6 +376,10 @@ export interface FootprintUser {
   library: string;
   name: string;
   source: string;
+  /** The symbol's Footprint field as written. */
+  footprintRef?: string;
+  /** The field matches this footprint only ignoring case. */
+  caseMismatch?: boolean;
 }
 
 export interface FootprintUsers {

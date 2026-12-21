@@ -1392,15 +1392,20 @@
   {/each}
 {/snippet}
 
-{#snippet statusBadge(ok: boolean, text: string, title = '')}
-  <span class="lib-status {ok ? 'ok' : 'bad'}" title={title || text}>{text}</span>
+{#snippet statusBadge(ok: boolean, text: string, title = '', warn = false)}
+  <span class="lib-status {warn ? 'warn' : ok ? 'ok' : 'bad'}" title={title || text}>{text}</span>
 {/snippet}
 
 {#snippet winHead(kind: WinKind, role: 'main' | 'sec')}
   <span class="win-kind">{kind === 'symbol' ? 'Symbol' : kind === 'footprint' ? 'Footprint' : '3D'}</span>
   <span class="win-title" title={winTitle(kind)}>{winTitle(kind)}</span>
   {#if kind === 'footprint' && mode === 'symbols' && combo}
-    {@render statusBadge(combo.footprint.status === 'ok', combo.footprint.status === 'ok' ? 'ok' : combo.footprint.status.replace(/_/g, ' '), combo.footprint.message)}
+    {@render statusBadge(
+      combo.footprint.status === 'ok',
+      combo.footprint.caseMismatch ? 'case mismatch' : combo.footprint.status === 'ok' ? 'ok' : combo.footprint.status.replace(/_/g, ' '),
+      combo.footprint.message,
+      !!combo.footprint.caseMismatch,
+    )}
   {:else if kind === 'symbol' && mode !== 'symbols' && fpUsers}
     {@render statusBadge(fpUsers.users.length > 0, fpUsers.users.length ? `${fpUsers.users.length} using` : 'none')}
   {:else if kind === '3d' && mode !== 'models' && paneFootprint}
@@ -1537,7 +1542,12 @@
     {:else if detailTab === 'footprint' && combo}
       <div class="lib-model-line">
         <span class="mono">{combo.footprint.ref || '(empty)'}</span>
-        {@render statusBadge(combo.footprint.status === 'ok', combo.footprint.status.replace(/_/g, ' '))}
+        {@render statusBadge(
+          combo.footprint.status === 'ok',
+          combo.footprint.caseMismatch ? 'case mismatch' : combo.footprint.status.replace(/_/g, ' '),
+          combo.footprint.message,
+          !!combo.footprint.caseMismatch,
+        )}
         {#if combo.footprint.target}
           <button class="lib-inline-link" onclick={() => openFootprintTarget(combo!.footprint.target!)}>open footprint</button>
         {/if}
@@ -1646,6 +1656,9 @@
       <div class="lib-user-row" class:current={comboSymbolKey === `${u.libraryId}:${u.name}`}>
         <button class="lib-link-row" onclick={() => loadComboSymbol(u.libraryId, u.name)} title="Show in the symbol window">
           <span class="mono">{u.library}:{u.name}</span><span class="lib-src-tag">{u.source}</span>
+          {#if u.caseMismatch}
+            {@render statusBadge(false, 'case', `Footprint field '${u.footprintRef}' matches only ignoring case`, true)}
+          {/if}
         </button>
         <button class="lib-inline-link" onclick={() => openItem('symbols', u.libraryId, u.name)}>open</button>
       </div>
@@ -2596,6 +2609,10 @@
   .lib-status.bad {
     color: var(--red);
     border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  }
+  .lib-status.warn {
+    color: var(--amber, #d29922);
+    border-color: color-mix(in srgb, var(--amber, #d29922) 45%, transparent);
   }
   .lib-inline-link {
     color: var(--accent-strong);

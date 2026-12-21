@@ -17,6 +17,7 @@
     symbol_footprint_invalid: 'Footprint field not Library:Name',
     footprint_library_not_found: 'Footprint library not found',
     footprint_not_found: 'Footprint not found',
+    footprint_case_mismatch: 'Footprint matched ignoring case',
     footprint_no_model: 'Footprint without 3D model',
     model_missing: '3D model missing',
     model_unresolved_var: '3D path variable undefined',

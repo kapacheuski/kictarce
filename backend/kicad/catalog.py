@@ -834,6 +834,28 @@ def _fp_lib_rank(lib: CatalogLibrary, prefer: str | None) -> int:
     return _SOURCE_PREFERENCE.get(lib.source, 3)
 
 
+def _ci_match(name: str, names: Any) -> tuple[str | None, bool]:
+    """Find ``name`` in ``names``: exact first, then ignoring case.
+
+    Returns ``(matched_name, case_only)``; ``case_only`` is True when only a
+    case-insensitive match exists (KiCad itself would not find it).
+    """
+    if name in names:
+        return name, False
+    low = name.casefold()
+    for candidate in names:
+        if candidate.casefold() == low:
+            return candidate, True
+    return None, False
+
+
+def _case_message(ref: str, lib_name: str, name: str) -> str:
+    return (
+        f"Matched ignoring case: '{ref}' -> '{lib_name}:{name}'. "
+        "KiCad looks footprints up case-sensitively, so fix the Footprint field."
+    )
+
+
 def resolve_footprint_ref(catalog: Catalog, ref: str, prefer_source: str | None = None) -> dict[str, Any]:
     """Resolve a symbol's "Library:Footprint" field across accessible libraries.
 
@@ -850,25 +872,37 @@ def resolve_footprint_ref(catalog: Catalog, ref: str, prefer_source: str | None 
     if not sep or not lib_name or not name:
         out.update(status="invalid", message=f"Footprint field '{ref}' is not 'Library:Footprint'")
         return out
-    libs = sorted(
-        (l for l in catalog.libs("footprint") if l.name == lib_name),
-        key=lambda l: (_fp_lib_rank(l, prefer_source), l.id),
-    )
-    if not libs:
+    all_fp_libs = catalog.libs("footprint")
+    rank = lambda l: (_fp_lib_rank(l, prefer_source), l.id)  # noqa: E731
+    exact_libs = sorted((l for l in all_fp_libs if l.name == lib_name), key=rank)
+    ci_libs = sorted((l for l in all_fp_libs if l.name != lib_name and l.name.casefold() == lib_name.casefold()), key=rank)
+    if not exact_libs and not ci_libs:
         out.update(
             status="library_not_found",
             message=f"Footprint library '{lib_name}' (from {ref}) is not in any accessible library",
         )
         return out
-    found = [l for l in libs if name in _fp_names(l)]
+    # Exact-case matches first, then case-insensitive ones (library and/or
+    # footprint name differing only in case).
+    found: list[tuple[CatalogLibrary, str, bool]] = []
+    for lib, lib_case in [(l, False) for l in exact_libs] + [(l, True) for l in ci_libs]:
+        matched, fp_case = _ci_match(name, _fp_names(lib))
+        if matched is not None:
+            found.append((lib, matched, lib_case or fp_case))
+    found.sort(key=lambda t: t[2])  # stable: exact before case-only
     if not found:
-        out.update(status="footprint_not_found", message=f"Footprint '{name}' not found in library '{lib_name}'")
+        shown = (exact_libs or ci_libs)[0].name
+        out.update(status="footprint_not_found", message=f"Footprint '{name}' not found in library '{shown}'")
         return out
     targets = [
-        {"library": l.id, "libraryId": l.id, "libraryName": l.name, "name": name, "source": l.source} for l in found
+        {"library": l.id, "libraryId": l.id, "libraryName": l.name, "name": n, "source": l.source, "caseMismatch": c}
+        for l, n, c in found
     ]
     out["target"] = targets[0]
     out["alternatives"] = targets[1:]
+    if targets[0]["caseMismatch"]:
+        out["caseMismatch"] = True
+        out["message"] = _case_message(ref, targets[0]["libraryName"], targets[0]["name"])
     return out
 
 
@@ -944,20 +978,37 @@ def project_component_info(catalog: Catalog, project_dir: Path, library: str, na
     else:
         fp_target = None
         known = False
-        for entry, tgt, _problem in L._table_targets(project_dir, catalog.roots, "fp-lib-table", L._resolve_footprint_target):
+        entries = list(L._table_targets(project_dir, catalog.roots, "fp-lib-table", L._resolve_footprint_target))
+        table_name = lib_name
+        lib_case = False
+        for entry, tgt, _problem in entries:
             if entry["name"] == lib_name:
-                known = True
-                fp_target = tgt
+                known, fp_target = True, tgt
                 break
+        if not known:
+            for entry, tgt, _problem in entries:
+                if entry["name"].casefold() == lib_name.casefold():
+                    known, fp_target, table_name, lib_case = True, tgt, entry["name"], True
+                    break
+        matched, fp_case = (None, False)
+        if known and fp_target is not None:
+            matched, fp_case = _ci_match(fp_name, L.footprint_names(fp_target[0]))
         if not known or fp_target is None:
             out.update(
                 status="library_not_found",
                 message=f"Footprint library '{lib_name}' (from {ref}) is not in this project's fp-lib-table",
             )
-        elif fp_name not in L.footprint_names(fp_target[0]):
-            out.update(status="footprint_not_found", message=f"Footprint '{fp_name}' not found in library '{lib_name}'")
+        elif matched is None:
+            out.update(status="footprint_not_found", message=f"Footprint '{fp_name}' not found in library '{table_name}'")
         else:
-            out["target"] = {"library": lib_name, "libraryId": None, "libraryName": lib_name, "name": fp_name, "source": "project"}
+            case_only = lib_case or fp_case
+            out["target"] = {
+                "library": table_name, "libraryId": None, "libraryName": table_name, "name": matched,
+                "source": "project", "caseMismatch": case_only,
+            }
+            if case_only:
+                out["caseMismatch"] = True
+                out["message"] = _case_message(ref, table_name, matched)
     return {
         "symbol": {"libraryId": None, "library": library, "source": "project", "name": sym["name"], "footprint": ref, "fpFilters": sym.get("fpFilters") or []},
         "footprint": out,
@@ -991,13 +1042,19 @@ def footprint_users(catalog: Catalog, lib_name: str, fp_name: str) -> dict[str, 
             for sym in data["items"]:
                 ref = _symbol_footprint(by_name, sym)
                 if ref:
-                    index.setdefault(ref, []).append(
-                        {"libraryId": lib.id, "library": lib.name, "name": sym["name"], "source": lib.source}
+                    # Keyed case-insensitively; the exact field is kept so
+                    # case-only matches can be flagged.
+                    index.setdefault(ref.casefold(), []).append(
+                        {"libraryId": lib.id, "library": lib.name, "name": sym["name"], "source": lib.source, "footprintRef": ref}
                     )
         _USAGE_CACHE["fpusers"] = (signature, index)
     scope = sorted({lib.source for lib, _d in datas})
+    wanted = f"{lib_name}:{fp_name}"
     users = sorted(
-        index.get(f"{lib_name}:{fp_name}", []),
+        (
+            {**u, "caseMismatch": u.get("footprintRef") != wanted}
+            for u in index.get(wanted.casefold(), [])
+        ),
         key=lambda u: (_SOURCE_PREFERENCE.get(u["source"], 3), u["library"].lower(), u["name"].lower()),
     )
     return {"ref": f"{lib_name}:{fp_name}", "users": users, "scope": scope}
@@ -1080,8 +1137,10 @@ def _run_checks(
 
     # Symbols: footprint field.
     fp_by_name: dict[str, list[CatalogLibrary]] = {}
+    fp_by_folded: dict[str, list[CatalogLibrary]] = {}
     for lib in catalog.libs("footprint"):
         fp_by_name.setdefault(lib.name, []).append(lib)
+        fp_by_folded.setdefault(lib.name.casefold(), []).append(lib)
     fp_names = _fp_names
 
     for lib in own:
@@ -1107,12 +1166,25 @@ def _run_checks(
                 )
                 continue
             libs = fp_by_name.get(fp_lib, [])
-            if not libs:
+            if any(fp_name in fp_names(l) for l in libs):
+                continue
+            # Not found with exact case: try ignoring case (library and name).
+            ci_libs = libs + [l for l in fp_by_folded.get(fp_lib.casefold(), []) if l not in libs]
+            case_hit = None
+            for l in ci_libs:
+                matched, _ = _ci_match(fp_name, fp_names(l))
+                if matched is not None:
+                    case_hit = (l, matched)
+                    break
+            if case_hit is not None:
+                issues.append(
+                    _issue("warning", "footprint_case_mismatch", lib, sym["name"], _case_message(fp, case_hit[0].name, case_hit[1]), target)
+                )
+            elif not ci_libs:
                 issues.append(
                     _issue("error", "footprint_library_not_found", lib, sym["name"], f"Footprint library '{fp_lib}' (from {fp}) is not in any accessible library", target)
                 )
-                continue
-            if not any(fp_name in fp_names(l) for l in libs):
+            else:
                 issues.append(
                     _issue("error", "footprint_not_found", lib, sym["name"], f"Footprint '{fp_name}' not found in library '{fp_lib}'", target)
                 )
