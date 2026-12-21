@@ -4,9 +4,10 @@
   import { paletteFor } from '../lib/theme';
   import { SceneViewport, type PaneKind, type ViewportState } from '../lib/render/SceneViewport';
   import { copyText } from '../lib/clipboard';
-  import { downloadVectorPdf, type PdfTheme } from '../lib/pdfExport';
+  import { fetchSchematicScene } from '../lib/api';
+  import { downloadSchematicSheetsPdf, downloadVectorPdf, type PdfTheme } from '../lib/pdfExport';
   import PdfExportDialog from './PdfExportDialog.svelte';
-  import type { HoverInfo } from '../lib/types';
+  import type { HoverInfo, SheetInfo } from '../lib/types';
   import Icon from './Icon.svelte';
 
   let { kind }: { kind: PaneKind } = $props();
@@ -95,6 +96,12 @@
       schematicAppearance: schAppearance
         ? { fieldVisibility: { ...schAppearance.fieldVisibility } }
         : undefined,
+      meta: {
+        projectTitle: app.project?.title || app.projectId,
+        projectId: app.projectId,
+        revision: app.project?.rev || app.project?.revision || '',
+        sheetTotal: app.project?.sheets.length,
+      },
     };
   }
 
@@ -180,29 +187,72 @@
     pdfDialogOpen = true;
   }
 
-  function exportPdf(theme: PdfTheme) {
+  function orderedSchematicSheets(): SheetInfo[] {
+    const sheets = app.project?.sheets ?? [];
+    const byId = new Map(sheets.map((s) => [s.id, s]));
+    const roots = sheets.filter((s) => !s.parent || !byId.has(s.parent));
+    const out: SheetInfo[] = [];
+    const seen = new Set<string>();
+    const walk = (sheet: SheetInfo) => {
+      if (seen.has(sheet.id)) return;
+      seen.add(sheet.id);
+      out.push(sheet);
+      for (const childId of sheet.children ?? []) {
+        const child = byId.get(childId);
+        if (child) walk(child);
+      }
+    };
+    for (const root of roots) walk(root);
+    for (const sheet of sheets) walk(sheet);
+    return out;
+  }
+
+  async function exportPdf(theme: PdfTheme, allSheets = false) {
     if (!viewport || !scene || exportingPdf) return;
     exportingPdf = true;
     try {
       const snapshot = currentState();
       const projectTitle = app.project?.title || app.projectId;
-      const part = kind === 'schematic' ? app.schScene?.sheetName || 'Schematic' : 'PCB';
-      downloadVectorPdf(
-        scene,
-        {
-          highlighted: snapshot.highlighted,
-          selectedRef: snapshot.selectedRef,
-          selectedRefs: snapshot.selectedRefs,
-          dimStrength: snapshot.dimStrength,
-          pcbAppearance: snapshot.pcbAppearance,
-          schematicAppearance: snapshot.schematicAppearance,
+      const exportState = {
+        highlighted: snapshot.highlighted,
+        selectedRef: snapshot.selectedRef,
+        selectedRefs: snapshot.selectedRefs,
+        dimStrength: snapshot.dimStrength,
+        pcbAppearance: snapshot.pcbAppearance,
+        schematicAppearance: snapshot.schematicAppearance,
+        meta: {
+          projectTitle: app.project?.title || app.projectId,
+          projectId: app.projectId,
+          revision: app.project?.rev || app.project?.revision || '',
+          sheetTotal: kind === 'schematic' ? app.project?.sheets.length : undefined,
         },
-        theme,
-        exportFilename(),
-        `KicTarce - ${projectTitle} - ${part}`,
-      );
+      };
+      if (kind === 'schematic' && allSheets) {
+        const sheets = orderedSchematicSheets();
+        if (!sheets.length) throw new Error('No schematic sheets found');
+        const scenes = await Promise.all(
+          sheets.map((sheet) => fetchSchematicScene(app.projectId, sheet.id)),
+        );
+        const project = (app.projectId.split('/').pop() || 'project').replace(/[^A-Za-z0-9._-]+/g, '_');
+        downloadSchematicSheetsPdf(
+          scenes,
+          exportState,
+          theme,
+          `${project}-schematic.pdf`,
+          `KicTarce - ${projectTitle} - Schematic (${scenes.length} sheets)`,
+        );
+      } else {
+        const part = kind === 'schematic' ? app.schScene?.sheetName || 'Schematic' : 'PCB';
+        downloadVectorPdf(
+          scene,
+          exportState,
+          theme,
+          exportFilename(),
+          `KicTarce - ${projectTitle} - ${part}`,
+        );
+      }
       pdfDialogOpen = false;
-      app.showToast('PDF exported', 'info');
+      app.showToast(allSheets ? `PDF exported (${app.project?.sheets.length ?? 0} sheets)` : 'PDF exported', 'info');
     } catch (err) {
       app.showToast(`PDF export failed: ${(err as Error).message}`, 'error');
     } finally {
@@ -276,7 +326,9 @@
 
   const sheetInfo = $derived.by(() => {
     if (kind !== 'schematic' || !app.schScene) return null;
-    const path = app.schScene.sheetPath?.length ? app.schScene.sheetPath.join(' / ') : 'Root';
+    const path = app.schScene.sheetPath?.length
+      ? app.schScene.sheetPath.join(' / ')
+      : app.schScene.sheetName || app.schScene.file || 'Schematic';
     return `${path} · p.${app.schScene.page}`;
   });
 
@@ -357,6 +409,7 @@
       {kind}
       initialTheme={pdfTheme}
       busy={exportingPdf}
+      sheetCount={kind === 'schematic' ? app.project?.sheets.length ?? 0 : 0}
       onExport={exportPdf}
       onClose={() => {
         if (!exportingPdf) pdfDialogOpen = false;

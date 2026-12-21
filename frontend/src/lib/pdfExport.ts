@@ -11,6 +11,13 @@ import { parseKicadText } from './kicadText';
 import { isComponentSymbol, isSchematicFieldVisible } from './schematicFields';
 import { isCirclePad, padLocalPoints, padWorldFillPolys, transformPoints } from './render/padGeometry';
 import { hatchPolygon } from './render/spatialGrid';
+import {
+  buildDrawingFrame,
+  pcbFrameInfo,
+  schematicFrameInfo,
+  type DrawingFrameInfo,
+  type DrawingFrameMeta,
+} from './drawingFrame';
 import { PALETTES, parseColor, type CanvasPalette } from './theme';
 import type {
   HighlightEntry,
@@ -18,6 +25,7 @@ import type {
   PcbPad,
   PcbScene,
   PcbText,
+  PcbTrack,
   SchematicAppearance,
   SchematicScene,
   SchematicSymbol,
@@ -28,6 +36,8 @@ const KAPPA = 0.5522847498307936;
 
 export type PdfTheme = 'light' | 'dark';
 
+export type PdfExportMeta = DrawingFrameMeta;
+
 export interface PdfExportState {
   highlighted: HighlightEntry[];
   selectedRef: string;
@@ -35,6 +45,7 @@ export interface PdfExportState {
   dimStrength: number;
   pcbAppearance?: PcbAppearance;
   schematicAppearance?: SchematicAppearance;
+  meta?: PdfExportMeta;
 }
 
 function pdfSelectedRefSet(state: PdfExportState): Set<string> {
@@ -757,25 +768,110 @@ function drawSchematicOverlay(
   }
 }
 
+// --- drawing frame and annotations ---------------------------------------
+
+function fitFrameText(
+  text: string,
+  maxWidth: number,
+  baseSize: number,
+  opts: { bold?: boolean; mono?: boolean } = {},
+): { text: string; size: number } {
+  let value = text || '—';
+  const minSize = 0.65;
+  const widthAt = (size: number) => measureTextWidth(value, size, !!opts.mono, !!opts.bold);
+  let size = baseSize;
+  const w = widthAt(size);
+  if (w > maxWidth && w > 0) size = Math.max(minSize, size * (maxWidth / w));
+  if (widthAt(size) > maxWidth) {
+    let trimmed = value;
+    while (trimmed.length > 1 && measureTextWidth(`${trimmed}...`, size, !!opts.mono, !!opts.bold) > maxWidth) {
+      trimmed = trimmed.slice(0, -1);
+    }
+    value = trimmed.trimEnd() + '...';
+  }
+  return { text: value, size };
+}
+
+function drawDrawingFrame(
+  g: PdfCanvas,
+  width: number,
+  height: number,
+  theme: CanvasPalette,
+  info: DrawingFrameInfo,
+): void {
+  const layout = buildDrawingFrame(width, height, info);
+  for (const rect of layout.rects) {
+    if (rect.fillPaper) g.fillRect(rect.x, rect.y, rect.w, rect.h, theme.paper);
+    g.stroke(rectPath(rect.x, rect.y, rect.w, rect.h), theme.paperBorder, rect.width, {
+      alpha: rect.alpha,
+      cap: 'butt',
+    });
+  }
+  for (const line of layout.lines) {
+    g.stroke(
+      `${fmt(line.x1)} ${fmt(line.y1)} m\n${fmt(line.x2)} ${fmt(line.y2)} l\n`,
+      theme.paperBorder,
+      line.width,
+      { alpha: line.alpha, cap: 'butt' },
+    );
+  }
+  for (const item of layout.texts) {
+    const color =
+      item.role === 'title' ? theme.titleText : item.role === 'value' ? theme.text : theme.note;
+    let text = item.text;
+    let size = item.size;
+    if (item.maxWidth != null) {
+      const fit = fitFrameText(text, item.maxWidth, size, { bold: item.bold, mono: item.mono });
+      text = fit.text;
+      size = fit.size;
+    }
+    g.text(text, item.x, item.y, size, color, {
+      bold: item.bold,
+      mono: item.mono,
+      ax: item.ax,
+      ay: 0.5,
+    });
+  }
+}
+
+function drawNetTag(
+  g: PdfCanvas,
+  text: string,
+  x: number,
+  y: number,
+  rotation: number,
+  theme: CanvasPalette,
+  color: string,
+  size = 0.82,
+  background = true,
+): void {
+  if (!text) return;
+  const w = measureTextWidth(text, size, true, true);
+  const h = size * TEXT_BOX_SCALE;
+  const padX = Math.max(0.26, size * 0.34);
+  const padY = Math.max(0.1, size * 0.14);
+  g.pushTransform(rotation, x, y);
+  if (background) {
+    g.fillRoundRect(-w / 2 - padX, -h / 2 - padY, w + 2 * padX, h + 2 * padY, 0.32, theme.paper, 0.86);
+    g.strokeRoundRect(
+      -w / 2 - padX,
+      -h / 2 - padY,
+      w + 2 * padX,
+      h + 2 * padY,
+      0.32,
+      color,
+      0.05,
+      { alpha: 0.55, cap: 'round', join: 'round' },
+    );
+  }
+  g.text(text, 0, 0, size, color, { mono: true, bold: true, ax: 0.5, ay: 0.5 });
+  g.popTransform();
+}
+
 function renderSchematic(g: PdfCanvas, scene: SchematicScene, state: PdfExportState, theme: CanvasPalette): void {
   const { width, height } = scene.paper;
   g.fillRect(0, 0, width, height, theme.paper);
 
-  // Paper border + title block frame.
-  const border: StrokeOpts = { alpha: 0.8, cap: 'butt' };
-  g.stroke(
-    `${fmt(4)} ${fmt(4)} ${fmt(width - 8)} ${fmt(height - 8)} re\n`,
-    theme.paperBorder,
-    0.25,
-    border,
-  );
-  g.stroke(
-    `${fmt(4)} ${fmt(height - 30)} m\n${fmt(width - 4)} ${fmt(height - 30)} l\n` +
-      `${fmt(width - 110)} ${fmt(height - 30)} m\n${fmt(width - 110)} ${fmt(height - 4)} l\n`,
-    theme.paperBorder,
-    0.25,
-    border,
-  );
   let gridLines = '';
   for (let x = 0; x <= width; x += 10) gridLines += `${fmt(x)} 0 m\n${fmt(x)} ${fmt(height)} l\n`;
   for (let y = 0; y <= height; y += 10) gridLines += `0 ${fmt(y)} m\n${fmt(width)} ${fmt(y)} l\n`;
@@ -784,28 +880,7 @@ function renderSchematic(g: PdfCanvas, scene: SchematicScene, state: PdfExportSt
   for (let x = 0; x <= width; x += 50) majorLines += `${fmt(x)} 0 m\n${fmt(x)} ${fmt(height)} l\n`;
   for (let y = 0; y <= height; y += 50) majorLines += `0 ${fmt(y)} m\n${fmt(width)} ${fmt(y)} l\n`;
   g.stroke(majorLines, theme.gridMajor, 0.09, { alpha: 0.7, cap: 'butt' });
-  let tbGrid = '';
-  for (let i = 1; i < 4; i++) {
-    const yy = height - 30 + i * 6.5;
-    tbGrid += `${fmt(width - 110)} ${fmt(yy)} m\n${fmt(width - 4)} ${fmt(yy)} l\n`;
-  }
-  g.stroke(tbGrid, theme.paperBorder, 0.18, { alpha: 0.5, cap: 'butt' });
 
-  const tb = scene.titleBlock || {};
-  g.text(tb.title || scene.sheetName || '', width - 106, height - 27, 2.6, theme.titleText, {
-    bold: true,
-    ax: 0,
-    ay: 0.5,
-  });
-  g.text(
-    `REV ${tb.rev || scene.sheetName}   ${tb.date || ''}   SHEET ${scene.page}`,
-    width - 106,
-    height - 20,
-    1.8,
-    theme.note,
-    { ax: 0, ay: 0.5 },
-  );
-  g.text(tb.company || scene.file, width - 106, height - 12.5, 1.7, theme.note, { ax: 0, ay: 0.5 });
 
   // Polylines / notes graphics.
   for (const pl of scene.polylines) {
@@ -977,6 +1052,9 @@ function renderSchematic(g: PdfCanvas, scene: SchematicScene, state: PdfExportSt
   }
 
   drawSchematicOverlay(g, scene, state, theme);
+
+  // Draw the frame and title block last so they always stay legible.
+  drawDrawingFrame(g, width, height, theme, schematicFrameInfo(scene, state.meta));
 }
 
 // --- PCB rendering --------------------------------------------------------
@@ -1080,6 +1158,8 @@ function renderPcb(
   for (const layer of scene.layers) {
     if (layerState(layer.technicalName).visible) visibleLayers.add(layer.technicalName);
   }
+  const footprintById = new Map(scene.footprints.map((fp) => [fp.id, fp]));
+  const drawnReferences = new Set<string>();
 
   // Vias only on their explicitly listed copper layers (fallback F/B).
   const copperTopDown = scene.layers
@@ -1233,13 +1313,28 @@ function renderPcb(
       for (const tx of scene.texts) {
         if (tx.layer !== tech || !tx.text) continue;
         const group = pcbTextGroup(tx);
-        if (group === 'reference' && !filters.references) continue;
+        const isReference = group === 'reference' || tx.field === 'Reference';
         if (group === 'value' && !filters.values) continue;
         if (group === 'footprint' && !filters.footprintText) continue;
         if (group === 'hidden' && !filters.hiddenText) continue;
+        // Component references are always included in PDFs, even when hidden
+        // or switched off in the viewport filters.
+        if (group === 'reference' && !filters.references) continue;
+        const text = tx.text;
+        // Template placeholders (${REFERENCE}/${VALUE}) are not literal
+        // text; undrawn references are added by the fallback pass below.
+        if (text.includes('${')) continue;
+        if (isReference) {
+          const fp = (tx.footprint && footprintById.get(tx.footprint)) ||
+            scene.footprints.find((f) => f.ref === text) ||
+            null;
+          if (fp?.ref) drawnReferences.add(fp.ref);
+          else if (tx.ref) drawnReferences.add(tx.ref);
+          else drawnReferences.add(text);
+        }
         const { ax, ay } = textAnchor(tx.justify || '');
-        g.text(tx.text, tx.x, tx.y, tx.fontSize || 0.8, color, {
-          bold: group === 'reference',
+        g.text(text, tx.x, tx.y, tx.fontSize || 0.8, color, {
+          bold: group === 'reference' || isReference,
           ax,
           ay,
           rotation: normalizeRotation(tx.angle || 0),
@@ -1247,6 +1342,98 @@ function renderPcb(
           alpha: baseAlpha,
         });
       }
+    }
+  }
+
+  // Ensure every footprint has a visible reference designator.
+  for (const fp of scene.footprints) {
+    if (!fp.ref || drawnReferences.has(fp.ref)) continue;
+    const b = fp.bbox;
+    const x = b ? b.x + b.w / 2 : fp.x;
+    const y = b ? b.y - 0.32 : fp.y - 0.9;
+    g.text(fp.ref, x, y, 0.78, theme.ref || theme.text, {
+      mono: true,
+      bold: true,
+      ax: 0.5,
+      ay: 1,
+    });
+  }
+
+  // Net names on the topmost visible copper layer: one concise label per net
+  // (inside the largest fitting pad, otherwise along the longest track).
+  const visibleCopper = scene.layers
+    .filter((l) => l.group === 'copper' && visibleLayers.has(l.technicalName))
+    .sort((a, b) => effectiveOrder(b.technicalName) - effectiveOrder(a.technicalName));
+  const topCopper = visibleCopper[0];
+  if (topCopper) {
+    const tech = topCopper.technicalName;
+    const baseColor = layerState(tech).color || topCopper.color || '#888888';
+    const parsedColor = parseColor(baseColor, 1)?.color ?? 0x888888;
+    const luminance =
+      0.299 * ((parsedColor >> 16) & 255) +
+      0.587 * ((parsedColor >> 8) & 255) +
+      0.114 * (parsedColor & 255);
+    const padLabelColor = luminance > 140 ? '#10151c' : '#ffffff';
+    const padsByNet = new Map<number, PcbPad[]>();
+    for (const pad of scene.pads) {
+      if (pad.net == null || !pad.netName || !pad.layers.includes(tech)) continue;
+      const arr = padsByNet.get(pad.net);
+      if (arr) arr.push(pad);
+      else padsByNet.set(pad.net, [pad]);
+    }
+    const tracksByNet = new Map<number, PcbTrack[]>();
+    for (const track of scene.tracks) {
+      if (track.net == null || track.layer !== tech) continue;
+      const arr = tracksByNet.get(track.net);
+      if (arr) arr.push(track);
+      else tracksByNet.set(track.net, [track]);
+    }
+    for (const net of scene.nets) {
+      if (!net.name) continue;
+      const pads = (padsByNet.get(net.id) || []).slice().sort((a, b) => b.w * b.h - a.w * a.h);
+      let labeled = false;
+      for (const pad of pads) {
+        const unitWidth = measureTextWidth(net.name, 1, true, true);
+        if (unitWidth <= 0) continue;
+        const availW = pad.w * 0.8;
+        const availH = pad.h * 0.58;
+        const size = Math.min(availW / unitWidth, availH / TEXT_BOX_SCALE, 1.6);
+        if (size < 0.17) continue;
+        const rotation = -(((pad.angle || 0) * Math.PI) / 180);
+        g.pushTransform(rotation, pad.x, pad.y);
+        g.text(net.name, 0, 0, size, padLabelColor, {
+          mono: true,
+          bold: true,
+          ax: 0.5,
+          ay: 0.5,
+        });
+        g.popTransform();
+        labeled = true;
+        break;
+      }
+      if (labeled) continue;
+      const tracks = tracksByNet.get(net.id) || [];
+      if (!tracks.length) continue;
+      let bestTrack: PcbTrack | null = null;
+      let bestLen = 0;
+      for (const track of tracks) {
+        const len = Math.hypot(track.end[0] - track.start[0], track.end[1] - track.start[1]);
+        if (len > bestLen) {
+          bestLen = len;
+          bestTrack = track;
+        }
+      }
+      if (!bestTrack || bestLen < 0.05) continue;
+      const unitWidth = measureTextWidth(net.name, 1, true, true);
+      if (unitWidth <= 0) continue;
+      const size = Math.min(0.58, (bestLen * 0.92) / unitWidth);
+      if (size < 0.18) continue;
+      const x = (bestTrack.start[0] + bestTrack.end[0]) / 2;
+      const y = (bestTrack.start[1] + bestTrack.end[1]) / 2;
+      const deg =
+        (Math.atan2(bestTrack.end[1] - bestTrack.start[1], bestTrack.end[0] - bestTrack.start[0]) * 180) /
+        Math.PI;
+      drawNetTag(g, net.name, x, y, normalizeRotation(deg), theme, theme.text, size, true);
     }
   }
 
@@ -1355,7 +1542,49 @@ function renderPcb(
 
 // --- PDF file assembly ----------------------------------------------------
 
-function buildPdf(canvas: PdfCanvas, widthPt: number, heightPt: number, title: string): Uint8Array {
+interface PdfPage {
+  canvas: PdfCanvas;
+  widthPt: number;
+  heightPt: number;
+}
+
+const PDF_FONT_RESOURCES =
+  `/ProcSet [/PDF /Text] ` +
+  `/Font << ` +
+  `/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> ` +
+  `/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> ` +
+  `/F3 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >> ` +
+  `/F4 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >> ` +
+  `>>`;
+
+function pageResources(canvas: PdfCanvas): string {
+  const gsEntries = canvas.gsList
+    .map((g) => `/${g.name} << /Type /ExtGState /ca ${fmt(g.alpha, 2)} /CA ${fmt(g.alpha, 2)} >>`)
+    .join(' ');
+  return `<< ${PDF_FONT_RESOURCES} /ExtGState << ${gsEntries} >> >>`;
+}
+
+interface PdfOutlineItem {
+  title: string;
+  pageIndex: number;
+  /** Destination in PDF points, origin bottom-left. */
+  x?: number;
+  y?: number;
+  children?: PdfOutlineItem[];
+}
+
+interface PdfOutlineNode {
+  item: PdfOutlineItem;
+  obj: number;
+  parentObj: number;
+  prev?: PdfOutlineNode;
+  next?: PdfOutlineNode;
+  firstChild?: PdfOutlineNode;
+  lastChild?: PdfOutlineNode;
+  children: PdfOutlineNode[];
+}
+
+function buildPdfPages(pages: PdfPage[], title: string, outline: PdfOutlineItem[] = []): Uint8Array {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   let offset = 0;
@@ -1368,43 +1597,103 @@ function buildPdf(canvas: PdfCanvas, widthPt: number, heightPt: number, title: s
     chunks.push(bytes);
     offset += bytes.length;
   };
-  const content = canvas.ops.join('');
-  const contentBytes = encoder.encode(content);
-  const gsEntries = canvas.gsList
-    .map((g) => `/${g.name} << /Type /ExtGState /ca ${fmt(g.alpha, 2)} /CA ${fmt(g.alpha, 2)} >>`)
-    .join(' ');
-  const resources =
-    `<< /ProcSet [/PDF /Text] ` +
-    `/Font << ` +
-    `/F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> ` +
-    `/F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> ` +
-    `/F3 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >> ` +
-    `/F4 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >> ` +
-    `>> ` +
-    `/ExtGState << ${gsEntries} >> >>`;
 
-  const offsets: number[] = [0];
+  const pageCount = pages.length;
+  const offsets: number[] = [];
+  const pageObj = (i: number) => 3 + i * 2;
+  const contentObj = (i: number) => 4 + i * 2;
+  const infoObj = 3 + pageCount * 2;
+  const outlinesRootObj = infoObj + 1;
+
+  const outlineNodes: PdfOutlineNode[] = [];
+  let nextOutlineObj = infoObj + 2;
+  const collectOutline = (items: PdfOutlineItem[], parentObj: number): PdfOutlineNode[] => {
+    const nodes: PdfOutlineNode[] = [];
+    let prev: PdfOutlineNode | undefined;
+    for (const item of items) {
+      const node: PdfOutlineNode = {
+        item,
+        obj: nextOutlineObj++,
+        parentObj,
+        prev,
+        children: [],
+      };
+      if (prev) prev.next = node;
+      nodes.push(node);
+      outlineNodes.push(node);
+      if (item.children?.length) {
+        const kids = collectOutline(item.children, node.obj);
+        node.children = kids;
+        node.firstChild = kids[0];
+        node.lastChild = kids[kids.length - 1];
+      }
+      prev = node;
+    }
+    return nodes;
+  };
+  const topOutlineNodes = outline.length ? collectOutline(outline, outlinesRootObj) : [];
+  const totalObjects = outline.length ? nextOutlineObj : infoObj + 1;
+
+  const addObject = (num: number, body: string) => {
+    offsets[num] = offset;
+    pushString(`${num} 0 obj\n${body}\nendobj\n`);
+  };
+
   pushString('%PDF-1.4\n');
-  offsets[1] = offset;
-  pushString('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-  offsets[2] = offset;
-  pushString('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
-  offsets[3] = offset;
-  pushString(
-    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(widthPt, 2)} ${fmt(heightPt, 2)}] ` +
-      `/Resources ${resources} /Contents 4 0 R >>\nendobj\n`,
-  );
-  offsets[4] = offset;
-  pushString(`4 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`);
-  pushBytes(contentBytes);
-  pushString('\nendstream\nendobj\n');
-  offsets[5] = offset;
-  pushString(`5 0 obj\n<< /Title ${pdfEscape(title)} /Producer (KicTarce) >>\nendobj\n`);
+  const catalogExtra = outline.length
+    ? ` /Outlines ${outlinesRootObj} 0 R /PageMode /UseOutlines`
+    : '';
+  addObject(1, `<< /Type /Catalog /Pages 2 0 R${catalogExtra} >>`);
+  const kids = pages.map((_, i) => `${pageObj(i)} 0 R`).join(' ');
+  addObject(2, `<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>`);
+
+  for (let i = 0; i < pageCount; i++) {
+    const page = pages[i];
+    addObject(
+      pageObj(i),
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmt(page.widthPt, 2)} ${fmt(page.heightPt, 2)}] ` +
+        `/Resources ${pageResources(page.canvas)} /Contents ${contentObj(i)} 0 R >>`,
+    );
+    const contentBytes = encoder.encode(page.canvas.ops.join(''));
+    offsets[contentObj(i)] = offset;
+    pushString(`${contentObj(i)} 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`);
+    pushBytes(contentBytes);
+    pushString('\nendstream\nendobj\n');
+  }
+
+  addObject(infoObj, `<< /Title ${pdfEscape(title)} /Producer (KicTarce) >>`);
+
+  if (outline.length) {
+    addObject(
+      outlinesRootObj,
+      `<< /Type /Outlines /First ${topOutlineNodes[0].obj} 0 R ` +
+        `/Last ${topOutlineNodes[topOutlineNodes.length - 1].obj} 0 R /Count ${outlineNodes.length} >>`,
+    );
+    const openDescendants = (node: PdfOutlineNode): number =>
+      node.children.reduce((sum, child) => sum + 1 + openDescendants(child), 0);
+    for (const node of outlineNodes) {
+      const pageIndex = Math.min(Math.max(node.item.pageIndex, 0), pageCount - 1);
+      const page = pages[pageIndex];
+      const destX = node.item.x ?? 0;
+      const destY = node.item.y ?? page.heightPt;
+      const parts = [
+        `/Title ${pdfEscape(node.item.title)}`,
+        `/Parent ${node.parentObj} 0 R`,
+        node.prev ? `/Prev ${node.prev.obj} 0 R` : '',
+        node.next ? `/Next ${node.next.obj} 0 R` : '',
+        node.firstChild ? `/First ${node.firstChild.obj} 0 R` : '',
+        node.lastChild ? `/Last ${node.lastChild.obj} 0 R` : '',
+        node.children.length ? `/Count ${openDescendants(node)}` : '',
+        `/Dest [${pageObj(pageIndex)} 0 R /XYZ ${fmt(destX, 2)} ${fmt(destY, 2)} null]`,
+      ].filter(Boolean);
+      addObject(node.obj, `<< ${parts.join(' ')} >>`);
+    }
+  }
 
   const xrefOffset = offset;
-  pushString(`xref\n0 6\n0000000000 65535 f \n`);
-  for (let i = 1; i <= 5; i++) pushString(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
-  pushString(`trailer\n<< /Size 6 /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  pushString(`xref\n0 ${totalObjects}\n0000000000 65535 f \n`);
+  for (let i = 1; i < totalObjects; i++) pushString(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  pushString(`trailer\n<< /Size ${totalObjects} /Root 1 0 R /Info ${infoObj} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
 
   const out = new Uint8Array(offset);
   let pos = 0;
@@ -1488,39 +1777,63 @@ function renderPcbSheet(
   for (let y = 0; y <= height; y += 50) majorLines += `0 ${fmt(y)} m\n${fmt(width)} ${fmt(y)} l\n`;
   g.stroke(majorLines, theme.gridMajor, 0.09, { alpha: 0.7, cap: 'butt' });
 
-  // Border + title block frame.
-  const border: StrokeOpts = { alpha: 0.8, cap: 'butt' };
-  g.stroke(`${fmt(4)} ${fmt(4)} ${fmt(width - 8)} ${fmt(height - 8)} re\n`, theme.paperBorder, 0.25, border);
-  g.stroke(
-    `${fmt(4)} ${fmt(height - 30)} m\n${fmt(width - 4)} ${fmt(height - 30)} l\n` +
-      `${fmt(width - 110)} ${fmt(height - 30)} m\n${fmt(width - 110)} ${fmt(height - 4)} l\n`,
-    theme.paperBorder,
-    0.25,
-    border,
-  );
-  let tbGrid = '';
-  for (let i = 1; i < 4; i++) {
-    const yy = height - 30 + i * 6.5;
-    tbGrid += `${fmt(width - 110)} ${fmt(yy)} m\n${fmt(width - 4)} ${fmt(yy)} l\n`;
-  }
-  g.stroke(tbGrid, theme.paperBorder, 0.18, { alpha: 0.5, cap: 'butt' });
-
-  const tb = scene.titleBlock || {};
-  g.text(tb.title || scene.file, width - 106, height - 27, 2.6, theme.titleText, {
-    bold: true,
-    ax: 0,
-    ay: 0.5,
-  });
-  g.text(`REV ${tb.rev || '—'}   ${tb.date || ''}   PCB`, width - 106, height - 20, 1.8, theme.note, {
-    ax: 0,
-    ay: 0.5,
-  });
-  g.text(tb.company || scene.file, width - 106, height - 12.5, 1.7, theme.note, { ax: 0, ay: 0.5 });
-
   // Draw the board at true 1:1 scale within the sheet.
   g.pushTransform(0, sheet.placeX - scene.extent.x, sheet.placeY - scene.extent.y);
   renderPcb(g, scene, state, theme, themeName);
   g.popTransform();
+
+  drawDrawingFrame(g, width, height, theme, pcbFrameInfo(scene, state.meta, width, height));
+}
+
+function triggerPdfDownload(bytes: Uint8Array, filename: string): void {
+  const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = sanitizeFilename(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function buildSchematicOutline(scenes: SchematicScene[]): PdfOutlineItem[] {
+  return scenes.map((scene, pageIndex) => {
+    const heightPt = scene.paper.height * MM_TO_PT;
+    const symbols = new Map<string, SchematicSymbol>();
+    for (const sym of scene.symbols) {
+      if (!sym.ref || !isComponentSymbol(sym)) continue;
+      if (!symbols.has(sym.ref)) symbols.set(sym.ref, sym);
+    }
+    const children: PdfOutlineItem[] = [...symbols.values()]
+      .sort((a, b) => a.ref.localeCompare(b.ref, undefined, { numeric: true, sensitivity: 'base' }))
+      .map((sym) => {
+        const b = sym.bbox;
+        const value = sym.value ? ` - ${sym.value}` : '';
+        return {
+          title: `${sym.ref}${value}${sym.dnp ? ' (DNP)' : ''}`,
+          pageIndex,
+          x: (b.x + b.w / 2) * MM_TO_PT,
+          y: heightPt - (b.y + b.h / 2) * MM_TO_PT,
+        };
+      });
+    return {
+      title: `Sheet ${scene.page}: ${scene.sheetName || scene.file}`,
+      pageIndex,
+      x: 0,
+      y: heightPt,
+      children,
+    };
+  });
+}
+
+function schematicPdfPage(scene: SchematicScene, state: PdfExportState, theme: CanvasPalette): PdfPage {
+  const widthPt = scene.paper.width * MM_TO_PT;
+  const heightPt = scene.paper.height * MM_TO_PT;
+  const canvas = new PdfCanvas();
+  canvas.ops.push(`${fmt(MM_TO_PT, 5)} 0 0 ${fmt(-MM_TO_PT, 5)} 0 ${fmt(heightPt, 4)} cm\n`);
+  renderSchematic(canvas, scene, state, theme);
+  return { canvas, widthPt, heightPt };
 }
 
 export function downloadVectorPdf(
@@ -1531,29 +1844,33 @@ export function downloadVectorPdf(
   title = 'KicTarce export',
 ): void {
   const theme = PALETTES[themeName];
-  const canvas = new PdfCanvas();
-  const pcbSheet = scene.kind === 'pcb' ? choosePcbSheet(scene) : null;
-  const pageWidthMm = scene.kind === 'schematic' ? scene.paper.width : pcbSheet!.width;
-  const pageHeightMm = scene.kind === 'schematic' ? scene.paper.height : pcbSheet!.height;
-  const widthPt = pageWidthMm * MM_TO_PT;
-  const heightPt = pageHeightMm * MM_TO_PT;
-
+  let pages: PdfPage[];
+  let outline: PdfOutlineItem[] = [];
   if (scene.kind === 'schematic') {
-    canvas.ops.push(`${fmt(MM_TO_PT, 5)} 0 0 ${fmt(-MM_TO_PT, 5)} 0 ${fmt(heightPt, 4)} cm\n`);
-    renderSchematic(canvas, scene, state, theme);
+    pages = [schematicPdfPage(scene, state, theme)];
+    outline = buildSchematicOutline([scene]);
   } else {
+    const pcbSheet = choosePcbSheet(scene);
+    const widthPt = pcbSheet.width * MM_TO_PT;
+    const heightPt = pcbSheet.height * MM_TO_PT;
+    const canvas = new PdfCanvas();
     canvas.ops.push(`${fmt(MM_TO_PT, 5)} 0 0 ${fmt(-MM_TO_PT, 5)} 0 ${fmt(heightPt, 4)} cm\n`);
-    renderPcbSheet(canvas, scene, state, theme, themeName, pcbSheet!);
+    renderPcbSheet(canvas, scene, state, theme, themeName, pcbSheet);
+    pages = [{ canvas, widthPt, heightPt }];
   }
+  triggerPdfDownload(buildPdfPages(pages, title, outline), filename);
+}
 
-  const bytes = buildPdf(canvas, widthPt, heightPt, title);
-  const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = sanitizeFilename(filename.endsWith('.pdf') ? filename : `${filename}.pdf`);
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+/** Export every schematic sheet of a project as a single multi-page PDF. */
+export function downloadSchematicSheetsPdf(
+  scenes: SchematicScene[],
+  state: PdfExportState,
+  themeName: PdfTheme,
+  filename: string,
+  title = 'KicTarce export',
+): void {
+  if (!scenes.length) throw new Error('No schematic sheets to export');
+  const theme = PALETTES[themeName];
+  const pages = scenes.map((scene) => schematicPdfPage(scene, state, theme));
+  triggerPdfDownload(buildPdfPages(pages, title, buildSchematicOutline(scenes)), filename);
 }

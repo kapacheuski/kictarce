@@ -6,17 +6,21 @@
     kind,
     initialTheme,
     busy,
+    sheetCount = 0,
     onExport,
     onClose,
   }: {
     kind: 'schematic' | 'pcb';
     initialTheme: PdfTheme;
     busy: boolean;
-    onExport: (theme: PdfTheme) => void;
+    sheetCount?: number;
+    onExport: (theme: PdfTheme, allSheets: boolean) => void;
     onClose: () => void;
   } = $props();
 
   let theme = $state<PdfTheme>('dark');
+  let allSheets = $state(false);
+  const canExportAllSheets = $derived(kind === 'schematic' && sheetCount > 1);
   $effect(() => {
     theme = initialTheme;
   });
@@ -28,7 +32,7 @@
       onClose();
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      onExport(theme);
+      onExport(theme, canExportAllSheets && allSheets);
     }
   }
 </script>
@@ -47,14 +51,49 @@
       <div class="pdf-heading">
         <span class="pdf-heading-icon"><Icon name="download" size={17} /></span>
         <div>
-          <h2>Export {kind === 'schematic' ? 'schematic sheet' : 'PCB board'} as PDF</h2>
-          <p>Vector PDF · page size matches the displayed sheet.</p>
+          <h2>
+            Export {kind === 'schematic' ? (allSheets ? 'all schematic sheets' : 'schematic sheet') : 'PCB board'} as PDF
+          </h2>
+          <p>
+            {#if kind === 'schematic' && allSheets}
+              Vector PDF · one page per schematic sheet ({sheetCount} pages).
+            {:else}
+              Vector PDF · page size matches the displayed sheet.
+            {/if}
+          </p>
         </div>
       </div>
       <button class="icon-btn" onclick={onClose} disabled={busy} title="Close" aria-label="Close">
         <Icon name="close" size={15} />
       </button>
     </header>
+
+    {#if canExportAllSheets}
+      <div class="pdf-scope" role="radiogroup" aria-label="Sheets to export">
+        <button
+          type="button"
+          class="pdf-scope-option"
+          class:active={!allSheets}
+          role="radio"
+          aria-checked={!allSheets}
+          onclick={() => (allSheets = false)}
+        >
+          <strong>Current sheet</strong>
+          <span>Only the sheet displayed in the viewport</span>
+        </button>
+        <button
+          type="button"
+          class="pdf-scope-option"
+          class:active={allSheets}
+          role="radio"
+          aria-checked={allSheets}
+          onclick={() => (allSheets = true)}
+        >
+          <strong>All sheets ({sheetCount})</strong>
+          <span>Every schematic sheet in one multi-page PDF</span>
+        </button>
+      </div>
+    {/if}
 
     <div class="pdf-theme-grid" role="radiogroup" aria-label="PDF theme">
       <button
@@ -92,10 +131,17 @@
     </div>
 
     <footer class="pdf-actions">
-      <span class="pdf-note">{theme === 'light' ? 'Light theme' : 'Dark theme'} · all geometry and text are vector</span>
+      <span class="pdf-note">
+        {theme === 'light' ? 'Light theme' : 'Dark theme'} · all geometry and text are vector
+      </span>
       <div class="pdf-action-buttons">
         <button type="button" class="pdf-btn" onclick={onClose} disabled={busy}>Cancel</button>
-        <button type="button" class="pdf-btn primary" onclick={() => onExport(theme)} disabled={busy}>
+        <button
+          type="button"
+          class="pdf-btn primary"
+          onclick={() => onExport(theme, canExportAllSheets && allSheets)}
+          disabled={busy}
+        >
           {#if busy}
             <span class="spinner small"></span> Exporting…
           {:else}
@@ -154,6 +200,38 @@
     margin: 4px 0 0;
     font-size: 11.5px;
     color: var(--text-muted);
+  }
+  .pdf-scope {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .pdf-scope-option {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .pdf-scope-option span {
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+  .pdf-scope-option strong {
+    font-size: 12px;
+  }
+  .pdf-scope-option:hover {
+    border-color: var(--border-strong);
+  }
+  .pdf-scope-option.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
   .pdf-theme-grid {
     display: grid;

@@ -10,7 +10,7 @@
   function displayName(id: string): string {
     const sheet = app.project?.sheets.find((s) => s.id === id);
     if (!sheet) return '';
-    return sheet.root ? 'Root' : sheet.name;
+    return sheet.name;
   }
 
   function hasNet(sheet: { netIds?: number[] }): boolean {

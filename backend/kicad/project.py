@@ -157,7 +157,7 @@ def _parse_project_structure(root_dir: Path) -> _ParsedProject:
     root_inst = SheetInstance(
         id=root_id,
         path=root_id,
-        name="root",
+        name=sch.stem,
         file=sch.name,
         page="1",
         parent_id=None,

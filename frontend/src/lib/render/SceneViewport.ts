@@ -11,6 +11,11 @@ import {
   transformPoints,
 } from './padGeometry';
 import { SpatialGrid, hatchPolygon } from './spatialGrid';
+import {
+  buildDrawingFrame,
+  schematicFrameInfo,
+  type DrawingFrameMeta,
+} from '../drawingFrame';
 import { hasKicadMarkup, parseKicadText } from '../kicadText';
 import { isComponentSymbol, isSchematicFieldVisible } from '../schematicFields';
 import {
@@ -51,6 +56,7 @@ export interface ViewportState {
   units: 'mm' | 'mil';
   pcbAppearance?: PcbAppearance;
   schematicAppearance?: SchematicAppearance;
+  meta?: DrawingFrameMeta;
 }
 
 export interface ViewportCallbacks {
@@ -2428,7 +2434,9 @@ export class SceneViewport {
 
   // --- schematic sheet cache -----------------------------------------
   private schematicCacheKey(scene: SchematicScene): string {
-    return `${scene.projectId}|${scene.sheetId}|${scene.file}|${scene.revision}|${this.lastState?.resolvedTheme ?? ''}`;
+    const meta = this.lastState?.meta;
+    const metaKey = `${meta?.projectTitle ?? ''}|${meta?.projectId ?? ''}|${meta?.revision ?? ''}|${meta?.sheetTotal ?? ''}`;
+    return `${scene.projectId}|${scene.sheetId}|${scene.file}|${scene.revision}|${this.lastState?.resolvedTheme ?? ''}|${metaKey}`;
   }
 
   /** Remove the current cached sheet from the stage without destroying it. */
@@ -2524,16 +2532,6 @@ export class SceneViewport {
     const paper = new Graphics();
     const { width, height } = scene.paper;
     paper.rect(0, 0, width, height).fill({ color: hexToNum(theme.paper) });
-    paper.rect(4, 4, width - 8, height - 8).stroke({ width: 0.25, color: hexToNum(theme.paperBorder), alpha: 0.8 });
-    paper.moveTo(4, height - 30).lineTo(width - 4, height - 30).stroke({ width: 0.25, color: hexToNum(theme.paperBorder), alpha: 0.8 });
-    paper.moveTo(width - 110, height - 30).lineTo(width - 110, height - 4).stroke({ width: 0.25, color: hexToNum(theme.paperBorder), alpha: 0.8 });
-    // title block grid
-    for (let i = 1; i < 4; i++) {
-      paper
-        .moveTo(width - 110, height - 30 + i * 6.5)
-        .lineTo(width - 4, height - 30 + i * 6.5)
-        .stroke({ width: 0.18, color: hexToNum(theme.paperBorder), alpha: 0.5 });
-    }
     root.addChild(paper);
 
     // Subtle schematic grid
@@ -2562,19 +2560,6 @@ export class SceneViewport {
     root.addChild(content);
     root.addChild(texts);
 
-    // Title block text
-    const tb = scene.titleBlock || {};
-    const tbStyle = { font: FONT_SANS, weight: '600' };
-    const tbTitle = makeText(tb.title || scene.sheetName || '', 2.6, theme.titleText, { ...tbStyle, ax: 0, ay: 0.5 });
-    tbTitle.position.set(width - 106, height - 27);
-    texts.addChild(tbTitle);
-    const tbMeta = `REV ${tb.rev || scene.sheetName}   ${tb.date || ''}   SHEET ${scene.page}`;
-    const tbMetaText = makeText(tbMeta, 1.8, theme.note, { ax: 0, ay: 0.5 });
-    tbMetaText.position.set(width - 106, height - 20);
-    texts.addChild(tbMetaText);
-    const tbCompany = makeText(tb.company || scene.file, 1.7, theme.note, { ax: 0, ay: 0.5 });
-    tbCompany.position.set(width - 106, height - 12.5);
-    texts.addChild(tbCompany);
 
     // Polylines / schematic notes graphics
     for (const pl of scene.polylines) {
@@ -2839,6 +2824,44 @@ export class SceneViewport {
         if (pin.net != null) expandNet(pin.net, pin.x, pin.y, pin.x, pin.y);
       }
     }
+
+    // Shared drawing frame + title block (same layout as PDF export), drawn
+    // above the sheet content so it stays legible.
+    const layout = buildDrawingFrame(width, height, schematicFrameInfo(scene, this.lastState?.meta));
+    const frameGfx = new Graphics();
+    const frameTexts = new Container();
+    const borderColor = hexToNum(theme.paperBorder);
+    const paperColor = hexToNum(theme.paper);
+    for (const rect of layout.rects) {
+      if (rect.fillPaper) frameGfx.rect(rect.x, rect.y, rect.w, rect.h).fill({ color: paperColor });
+      frameGfx
+        .rect(rect.x, rect.y, rect.w, rect.h)
+        .stroke({ width: rect.width, color: borderColor, alpha: rect.alpha });
+    }
+    for (const line of layout.lines) {
+      frameGfx
+        .moveTo(line.x1, line.y1)
+        .lineTo(line.x2, line.y2)
+        .stroke({ width: line.width, color: borderColor, alpha: line.alpha });
+    }
+    for (const item of layout.texts) {
+      const color = item.role === 'title' ? theme.titleText : item.role === 'value' ? theme.text : theme.note;
+      const t = makeText(item.text, item.size, color, {
+        font: item.mono ? FONT_MONO : FONT_SANS,
+        weight: item.bold ? '700' : '500',
+        ax: item.ax,
+        ay: 0.5,
+      });
+      if (item.maxWidth && t.width > item.maxWidth) {
+        const k = item.maxWidth / Math.max(1e-5, t.width);
+        t.scale.x *= k;
+        t.scale.y *= k;
+      }
+      t.position.set(item.x, item.y);
+      frameTexts.addChild(t);
+    }
+    root.addChild(frameGfx);
+    root.addChild(frameTexts);
     return texts;
   }
 
