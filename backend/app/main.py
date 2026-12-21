@@ -6,7 +6,9 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import shutil
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -49,7 +51,24 @@ from kicad.library import (
 )
 
 logger = logging.getLogger("kicad_viewer")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+_LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "WARN": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+
+
+def _configured_log_level() -> int:
+    return _LOG_LEVELS.get(os.environ.get("KICTARCE_LOG_LEVEL", "INFO").strip().upper(), logging.INFO)
+
+
+logging.basicConfig(
+    level=_configured_log_level(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 VERSION = "0.1.0"
 
@@ -162,6 +181,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.settings = settings
         app.state.login_throttle = LoginThrottle(max_attempts=LOGIN_LIMIT_PER_IP_USER)
         app.state.trusted_proxies = _parse_networks(list(settings.trusted_proxies))
+        logger.info(
+            "KicTarce starting: roots=%s internal=%s auth=%s watch=%s frontend=%s (exists=%s) proxies=%s",
+            [str(r) for r in roots],
+            settings.internal_dir,
+            "enabled" if settings.auth_enabled else "disabled",
+            settings.watch,
+            settings.frontend_dist,
+            settings.frontend_dist.exists(),
+            [str(n) for n in app.state.trusted_proxies],
+        )
 
         store: AuthStore | None = None
         needs_auth_store = (
@@ -367,6 +396,76 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return error_response(401, "unauthorized", "Authentication required")
             return Response("Authentication required", status_code=401, media_type="text/plain")
         return await call_next(request)
+
+    @app.middleware("http")
+    async def request_logging_middleware(request: Request, call_next):
+        """Log every HTTP request with client, proxy and auth context.
+
+        Runs outermost so requests rejected by auth/CSRF middleware are logged too.
+        """
+        start = time.perf_counter()
+        peer = request.client.host if request.client else "-"
+        forwarded = request.headers.get("x-forwarded-for", "-")
+        real_ip = request.headers.get("x-real-ip", "-")
+        host = request.headers.get("host", "-")
+        origin = request.headers.get("origin", "-")
+        ua = (request.headers.get("user-agent", "") or "")[:120].replace('"', "'")
+        method = request.method
+        url = request.url.path
+        if request.url.query:
+            url += "?" + request.url.query[:300]
+        try:
+            trusted = getattr(request.app.state, "trusted_proxies", [])
+            resolved_ip = client_ip(request, trusted) if trusted else peer
+        except Exception:
+            resolved_ip = peer
+        path = request.url.path
+        record = path != "/api/health" or _configured_log_level() <= logging.DEBUG
+        try:
+            response = await call_next(request)
+        except Exception:
+            elapsed = (time.perf_counter() - start) * 1000
+            logger.exception(
+                'HTTP %s %s -> EXCEPTION %.1fms client=%s resolved=%s host=%s forwarded=%s x-real-ip=%s origin=%s ua="%s"',
+                method,
+                url,
+                elapsed,
+                peer,
+                resolved_ip,
+                host,
+                forwarded,
+                real_ip,
+                origin,
+                ua,
+            )
+            raise
+        elapsed = (time.perf_counter() - start) * 1000
+        if record:
+            store = getattr(request.app.state, "auth", None)
+            user = getattr(request.state, "user", None)
+            username = user.get("username") if isinstance(user, dict) else "-"
+            role = user.get("role") if isinstance(user, dict) else "-"
+            auth_state = "enabled" if (store is not None and getattr(store, "enabled", False)) else "disabled"
+            length = response.headers.get("content-length", "-")
+            logger.info(
+                'HTTP %s %s -> %d %.1fms bytes=%s client=%s resolved=%s host=%s forwarded=%s x-real-ip=%s origin=%s auth=%s user=%s role=%s ua="%s"',
+                method,
+                url,
+                response.status_code,
+                elapsed,
+                length,
+                peer,
+                resolved_ip,
+                host,
+                forwarded,
+                real_ip,
+                origin,
+                auth_state,
+                username,
+                role,
+                ua,
+            )
+        return response
 
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
@@ -959,6 +1058,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> StreamingResponse:
         hub: EventHub = request.app.state.hub
         wanted = {p.strip() for p in (projects or "").split(",") if p.strip()}
+        client = client_ip(request, getattr(request.app.state, "trusted_proxies", [])) if request.client else "-"
+        logger.info("SSE open client=%s projects=%s", client, sorted(wanted) or "all")
 
         async def gen():
             q = await hub.subscribe()
@@ -979,8 +1080,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if wanted and pid and pid not in wanted:
                         continue
                     yield f"event: {item['event']}\ndata: {json.dumps(data)}\n\n"
+            except asyncio.CancelledError:
+                logger.info("SSE cancelled client=%s", client)
+                raise
             finally:
                 await hub.unsubscribe(q)
+                logger.info("SSE closed client=%s", client)
 
         return StreamingResponse(
             gen(),
