@@ -11,12 +11,15 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "occt-import-js": "0.0.23",
     "pixi.js": "^8.23.0",
-    "svelte": "^5.61.1"
+    "svelte": "^5.61.1",
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@types/node": "^26.6.12",
+    "@types/three": "0.188.0",
     "playwright": "^1.66.0",
     "svelte-check": "^4.8.1",
     "typescript": "^6.0.3",

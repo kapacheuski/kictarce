@@ -17,6 +17,11 @@ export default defineConfig({
     target: 'es2022',
     chunkSizeWarningLimit: 1500,
   },
+  // The STEP importer (occt-import-js) runs in a module worker; its .wasm is
+  // emitted as an asset via `?url` and only fetched when a STEP model opens.
+  worker: {
+    format: 'es',
+  },
   test: {
     include: ['src/**/*.test.ts'],
     environment: 'node',

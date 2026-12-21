@@ -55,10 +55,11 @@ keeps its own camera with cursor-centered zoom and pan.
 
 ![KiCad Library Explorer showing an overbar symbol preview](docs/screenshots/library-symbol.png)
 
-Standalone `/library` window opened in a new tab/window for exploring the
-project's KiCad symbol and footprint libraries. Includes symbol/footprint tabs,
-filters, interactive zoom/pan previews, overbar rendering, pin/pad tables and
-property details.
+Standalone `/library` window opened in a new tab/window for exploring KiCad
+symbol, footprint and 3D model libraries. Includes symbol/footprint/3D/checks
+tabs, filters, interactive zoom/pan previews, overbar rendering, pin/pad tables
+and property details. See [Library catalog](#library-catalog) for the sources
+and settings.
 
 ## Run
 
@@ -346,6 +347,91 @@ KICTARCE_GITHUB_TOKEN=github_pat_...
   account matches the repository owner is used (the repository list covers all
   installations).
 
+### Library catalog
+
+The library explorer (`/library`) has two scopes:
+
+- **All libraries** (default) — every library the server can read, independent
+  of any project, grouped by source:
+  - **ULS shared library** — `KICAD_CURRENT_LIB` (the `kicad_lib` folder) or
+    `ULS_HWLIB` (its parent), otherwise discovered as `uls-hwlib/kicad_lib`
+    under the viewer roots. Symbols from `symbols/*.kicad_symdir|*.kicad_sym`,
+    footprints from `footprints/*.pretty`, 3D models from `packages3d/`.
+  - **KiCad stock libraries** — `KICAD10_SYMBOL_DIR` / `KICAD_SYMBOL_DIR`,
+    `KICAD10_FOOTPRINT_DIR` / `KICAD_FOOTPRINT_DIR`, `KICAD10_3DMODEL_DIR` /
+    `KICAD_3DMODEL_DIR`; otherwise `/usr/share/kicad/{symbols,footprints,3dmodels}`
+    when present. The same directories resolve `${KICADn_SYMBOL_DIR}`,
+    `${KICADn_FOOTPRINT_DIR}` and `${KICADn_3DMODEL_DIR}` (n = 6…10) in
+    library tables and footprint model paths.
+  - **Extra** — `KICTARCE_LIBRARY_DIRS`, a `:`-separated list of library roots;
+    each may contain `symbols/`, `footprints/`, `packages3d/` or `3dmodels/`
+    (or the library files directly).
+  - **Project-local** — the union of all indexed projects' `sym-lib-table` /
+    `fp-lib-table` entries, deduplicated by resolved path and labelled with the
+    projects that use them.
+- **Project: …** — only the libraries in that project's tables (the previous
+  behaviour).
+
+Library tables that point outside the viewer roots and the configured library
+directories (absolute paths or `../`) are never listed or read, in either
+scope. 3D model files are only served from the configured 3D roots and project
+directories, by an opaque id, with traversal and symlink escapes rejected.
+
+The left sidebar is a tree (source → project → library → items, or 3D root →
+folder → files) with lazily loaded children, counts, a filter that also matches
+items of libraries already opened, keyboard navigation (↑/↓, ←/→, Enter) and
+remembered expansion; the selection is kept in the URL (`mode`, `lib`, `item`).
+The **Combined** layout (default; **Single** shows only the main window, the
+choice is remembered) shows a component as one main window plus two secondary
+windows: symbol, its footprint (resolved from the symbol's `Footprint` field, or
+candidates from `ki_fp_filters` when it is empty) and the footprint's 3D models.
+The selected item's kind is the main window; the swap button (or a double-click
+on a secondary header) promotes another window, remembered per item kind.
+Details (properties, pins/pads, 3D models, used by, footprint resolution) are
+tabs under the main window. On a wide workspace the secondaries stack on the
+right, on a medium one they sit side by side below, and on narrow screens
+everything is one scrolling column; the splitters, the sidebar width and the
+collapsed states are remembered. Below 900 px the library browser becomes a
+drawer. For a selected
+footprint the symbol pane lists the symbols that reference it (ULS, extra and
+project libraries; KiCad stock symbols once they have been indexed).
+
+The **3D models** tab browses the 3D folders (STEP/STP/WRL/WRZ) and shows the
+footprints that use a model. STEP files are converted in the browser by
+[occt-import-js](https://github.com/kovacsv/occt-import-js) (OpenCascade compiled
+to WebAssembly, ~7.6 MB, loaded only when a STEP model is opened); VRML uses
+three.js. A footprint's details list its 3D models with ok/missing status, and
+the **2D / 3D** switch shows the models placed with their KiCad offset, rotation
+and scale over a board with the footprint's pads. Models embedded in footprints
+(`kicad-embed://`) are reported but cannot be displayed.
+
+The **Checks** tab runs consistency checks per source and lists issues with
+severity, kind, library and item (click an issue to open the item):
+
+| Kind | Severity |
+| --- | --- |
+| File fails to parse | error |
+| Symbol's `Footprint` library / footprint not found in any accessible library | error |
+| Footprint's 3D model file missing (or outside the allowed roots) | error |
+| `Footprint` field not in `Library:Name` form | warning |
+| 3D model path uses an undefined `${VAR}` (one issue per library and variable) | warning |
+| 3D model file not referenced by any footprint | warning |
+| Library table entry: undefined variable, outside allowed roots, missing library | warning |
+| Symbol with empty `Footprint` (power symbols skipped), footprint without 3D model, duplicate symbol/footprint names across libraries | info |
+
+Library summaries are parsed lazily per library and cached by file size/mtime.
+The KiCad stock libraries are large: the first search or check over them parses
+every file (about 20 s for ~23 000 symbols and 15 s for ~15 000 footprints on a
+typical server), later calls take well under a second. Global search therefore
+returns ULS/extra/project matches first and the stock libraries after; the
+stock source is not checked by default. The catalog endpoints are
+`/api/catalog`, `/api/catalog/{symbols,symbol,footprints,footprint}`,
+`/api/catalog/search`, `/api/catalog/{models,model,model-file}` and
+`/api/catalog/checks` (see [`docs/API.md`](docs/API.md)).
+
+In Docker the stock libraries are not part of the image; mount them read-only
+and point the variables at them (see the commented lines in the compose files).
+
 ### Caching and API notes
 
 - Parsed projects are kept in an LRU cache of `KICTARCE_CACHE_PROJECTS`
@@ -480,7 +566,10 @@ The viewer runtime itself does not need `kicad-cli`.
   interactive assembly BOM remain planned P1 items.
 - Revision comparison, comments/threads, presence, 3D board view and embed mode
   remain planned P2 items.
-- 3D models, Gerber/fab comparison and offline standalone build are not started.
+- Library 3D models are viewable per model / footprint (library explorer); a
+  3D board view, Gerber/fab comparison and offline standalone build are not
+  started. Models embedded in footprints (`kicad-embed://`, zstd-compressed)
+  are listed but not rendered.
 - Schematic connectivity covers the fixture and common real-world rules; exotic
   KiCad constructs (complex bus unfolding, alternate DeMorgan/multi-unit edge
   cases, hidden power-pin inheritance) should gain fixture coverage as they are

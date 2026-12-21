@@ -219,6 +219,8 @@ export interface SchematicSymbol {
   pins: SymbolPin[];
   showPinNames: boolean;
   showPinNumbers: boolean;
+  /** KiCad pin name offset (mm); 0 = names outside, above the pin line. */
+  pinNameOffset?: number;
 }
 
 export interface SchematicWire {

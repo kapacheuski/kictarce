@@ -1,19 +1,25 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import type { FootprintPreview, FootprintPad, SymbolPin, SymbolPreview } from '../lib/libraryTypes';
   import { paletteFor, type ResolvedTheme } from '../lib/theme';
   import { parseKicadText } from '../lib/kicadText';
+  import { pinTextLayout, svgBaseline, svgRotate, svgTextAnchor } from '../lib/pinText';
 
   let {
     kind,
     symbol = null,
     footprint = null,
     resolvedTheme,
+    header,
+    hint = true,
   }: {
     kind: 'symbol' | 'footprint';
     symbol?: SymbolPreview | null;
     footprint?: FootprintPreview | null;
     resolvedTheme: ResolvedTheme;
+    /** Replaces the item name at the left of the toolbar (window header). */
+    header?: Snippet;
+    hint?: boolean;
   } = $props();
 
   interface Box {
@@ -143,32 +149,7 @@
   const PIN_NUMBER_SIZE = 0.9;
 
   function pinLabel(pin: SymbolPin) {
-    const dx = pin.ex - pin.x;
-    const dy = pin.ey - pin.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
-    let h = 'middle';
-    let v = 'middle';
-    if (Math.abs(ux) > Math.abs(uy)) {
-      h = ux > 0 ? 'start' : 'end';
-    } else {
-      v = uy > 0 ? 'hanging' : 'alphabetic';
-    }
-    const midX = (pin.x + pin.ex) / 2;
-    const midY = (pin.y + pin.ey) / 2;
-    const isHorizontal = Math.abs(ux) >= Math.abs(uy);
-    const numHalfW = Math.max(1, pin.number.length) * 0.62 * (PIN_NUMBER_SIZE / 2);
-    return {
-      nameX: pin.ex + ux * 0.58,
-      nameY: pin.ey + uy * 0.58,
-      h,
-      v,
-      // Horizontal pin numbers sit above the pin on both sides; vertical pin
-      // numbers sit beside it with a clear gap from the line.
-      numX: isHorizontal ? midX : midX - numHalfW - 0.18,
-      numY: isHorizontal ? midY - (PIN_NUMBER_SIZE / 2 + 0.2) : midY,
-    };
+    return pinTextLayout(pin, symbol?.pinNameOffset);
   }
 
   const LAYER_COLORS: Record<string, string> = {
@@ -233,8 +214,12 @@
 
 <div class="lib-preview-shell">
   <div class="lib-preview-toolbar">
-    <span class="lib-preview-name">{kind === 'symbol' ? symbol?.name || '' : footprint?.name || ''}</span>
-    <span class="lib-preview-spacer"></span>
+    {#if header}
+      {@render header()}
+    {:else}
+      <span class="lib-preview-name">{kind === 'symbol' ? symbol?.name || '' : footprint?.name || ''}</span>
+      <span class="lib-preview-spacer"></span>
+    {/if}
     <button class="lib-tool-btn" onclick={() => zoomBy(1 / 1.25)} title="Zoom out">−</button>
     <span class="lib-zoom-readout">{zoomPct}%</span>
     <button class="lib-tool-btn" onclick={() => zoomBy(1.25)} title="Zoom in">+</button>
@@ -321,26 +306,28 @@
               stroke-linecap="round"
             />
             <circle cx={pin.x} cy={pin.y} r="0.16" fill={pal.pin} fill-opacity="0.8" />
-            {#if pin.showName && pin.name}
+            {#if pin.showName && pin.name && pin.name !== '~'}
               <text
-                x={label.nameX}
-                y={label.nameY}
+                x={label.name.x}
+                y={label.name.y}
                 fill={pal.pinText}
                 font-family="DejaVu Sans Mono, monospace"
                 font-size={PIN_NAME_SIZE}
-                text-anchor={label.h}
-                dominant-baseline={label.v}
+                text-anchor={svgTextAnchor(label.name.ax)}
+                dominant-baseline={svgBaseline(label.name.ay)}
+                transform={svgRotate(label.name)}
               >{@render kicadSvgText(pin.name)}</text>
             {/if}
             {#if pin.showNumber && pin.number}
               <text
-                x={label.numX}
-                y={label.numY}
+                x={label.number.x}
+                y={label.number.y}
                 fill={pal.pinText}
                 font-family="DejaVu Sans Mono, monospace"
                 font-size={PIN_NUMBER_SIZE}
-                text-anchor="middle"
-                dominant-baseline="middle"
+                text-anchor={svgTextAnchor(label.number.ax)}
+                dominant-baseline={svgBaseline(label.number.ay)}
+                transform={svgRotate(label.number)}
               >{@render kicadSvgText(pin.number)}</text>
             {/if}
           {/if}
@@ -454,7 +441,7 @@
       <div class="lib-preview-empty">No preview loaded</div>
     {/if}
 
-    <div class="lib-preview-hint">Wheel to zoom · drag to pan · double-click to fit</div>
+    {#if hint}<div class="lib-preview-hint">Wheel to zoom · drag to pan · double-click to fit</div>{/if}
   </div>
 </div>
 
@@ -468,8 +455,10 @@
   .lib-preview-toolbar {
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 7px 10px;
+    gap: 4px;
+    min-height: 32px;
+    padding: 3px 6px 3px 8px;
+    min-width: 0;
     border-bottom: 1px solid var(--border);
     background: var(--panel-2);
     flex: 0 0 auto;
@@ -487,8 +476,9 @@
     flex: 1 1 auto;
   }
   .lib-tool-btn {
-    height: 24px;
-    min-width: 24px;
+    height: 22px;
+    min-width: 22px;
+    flex: 0 0 auto;
     padding: 0 5px;
     border-radius: 6px;
     border: 1px solid var(--border);
@@ -508,7 +498,8 @@
     padding: 0 8px;
   }
   .lib-zoom-readout {
-    min-width: 42px;
+    flex: 0 0 auto;
+    min-width: 36px;
     text-align: center;
     font-family: var(--mono);
     font-size: 10px;

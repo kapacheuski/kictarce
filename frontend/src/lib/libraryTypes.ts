@@ -82,7 +82,11 @@ export interface SymbolPreview {
   pinCount: number;
   unitCount: number;
   power: boolean;
+  /** KiCad pin name offset (mm); 0 = names outside, above the pin line. */
+  pinNameOffset?: number;
   extent: LibraryExtent;
+  libraryId?: string;
+  source?: string;
 }
 
 export interface FootprintSummary {
@@ -91,6 +95,9 @@ export interface FootprintSummary {
   tags: string;
   layer: string;
   padCount: number;
+  /** File stem: the name used in "Library:Footprint" references. */
+  file?: string;
+  models?: string[];
 }
 
 export interface FootprintPad {
@@ -148,4 +155,227 @@ export interface FootprintPreview {
   padCount: number;
   layers: string[];
   extent: LibraryExtent;
+  /** Resolved 3D model references (catalog and project routes). */
+  models?: FootprintModel[];
+  libraryId?: string;
+  source?: string;
+}
+
+// --- Library catalog (all accessible libraries) ---------------------------
+
+export type CatalogSourceKind = 'uls' | 'kicad' | 'extra' | 'project';
+
+export interface CatalogLibrary extends LibraryEntry {
+  id: string;
+  source: string;
+  path: string;
+  projects: string[];
+  count: number;
+}
+
+export interface CatalogSource {
+  key: string;
+  kind: CatalogSourceKind;
+  label: string;
+  paths: string[];
+  symbolLibraries: number;
+  symbols: number;
+  footprintLibraries: number;
+  footprints: number;
+  modelRoots: string[];
+}
+
+export interface ModelRootInfo {
+  key: string;
+  source: string;
+  label: string;
+  path: string;
+}
+
+export interface CatalogResponse {
+  sources: CatalogSource[];
+  symbolLibraries: CatalogLibrary[];
+  footprintLibraries: CatalogLibrary[];
+  modelRoots: ModelRootInfo[];
+  variables: Record<string, string>;
+  stock: Record<string, string | null>;
+  elapsedMs: number;
+}
+
+export interface LibraryFileError {
+  file: string;
+  message: string;
+}
+
+export interface FootprintModel {
+  path: string;
+  resolved: string | null;
+  exists: boolean;
+  status: 'ok' | 'embedded' | 'missing' | 'unresolved' | 'outside_roots';
+  unresolved: string[];
+  format: 'step' | 'wrl' | 'wrz' | null;
+  offset: [number, number, number];
+  scale: [number, number, number];
+  rotate: [number, number, number];
+  hide: boolean;
+  opacity: number;
+  modelId: string | null;
+}
+
+export interface SearchResult {
+  libraryId: string;
+  library: string;
+  source: string;
+  name: string;
+  description: string;
+  value?: string;
+  pinCount?: number;
+  padCount?: number;
+  layer?: string;
+}
+
+export interface ModelFile {
+  id: string;
+  name: string;
+  path: string;
+  folder: string;
+  size: number;
+  format: 'step' | 'wrl' | 'wrz' | null;
+  root?: string;
+  source?: string;
+}
+
+export interface SearchResponse<T = SearchResult> {
+  query: string;
+  kind: string;
+  results: T[];
+  total: number;
+  truncated: boolean;
+  elapsedMs: number;
+  librariesSearched: number;
+}
+
+export interface ModelFolder {
+  path: string;
+  count: number;
+  size: number;
+}
+
+export interface ModelListing {
+  root: ModelRootInfo;
+  fileCount: number;
+  folders: ModelFolder[];
+  folder?: string;
+  files?: ModelFile[];
+}
+
+export interface ModelUsage {
+  libraryId: string;
+  library: string;
+  footprint: string;
+  source: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  path: string;
+  root: { key: string; label: string; source: string };
+  size: number;
+  format: 'step' | 'wrl' | 'wrz' | null;
+  usedBy: ModelUsage[];
+  usedByScope: string[];
+}
+
+export type IssueSeverity = 'error' | 'warning' | 'info';
+
+export interface IssueTarget {
+  mode: 'symbols' | 'footprints' | 'models';
+  library?: string;
+  name?: string;
+  modelId?: string;
+  root?: string;
+  folder?: string;
+}
+
+export interface CheckIssue {
+  severity: IssueSeverity;
+  kind: string;
+  source: string;
+  library: string | null;
+  libraryName: string | null;
+  libraryKind: 'symbol' | 'footprint' | null;
+  item: string | null;
+  message: string;
+  target: IssueTarget | null;
+}
+
+export interface CheckSourceResult {
+  source: string;
+  libraries: number;
+  symbols: number;
+  footprints: number;
+  models: number;
+  computeMs: number;
+  elapsedMs: number;
+  cached: boolean;
+  issueCount: number;
+}
+
+export interface ChecksResponse {
+  sources: CheckSourceResult[];
+  summary: {
+    total: number;
+    bySeverity: Record<IssueSeverity, number>;
+    byKind: Record<string, number>;
+    bySource: Record<string, number>;
+  };
+  issues: CheckIssue[];
+  truncated: boolean;
+  elapsedMs: number;
+}
+
+// --- Combined component view ------------------------------------------------
+
+export interface FootprintTarget {
+  /** Key for loading: catalog library id, or the project library nickname. */
+  library: string;
+  libraryId: string | null;
+  libraryName: string;
+  name: string;
+  source: string;
+}
+
+export interface FootprintResolution {
+  status: 'ok' | 'empty' | 'invalid' | 'library_not_found' | 'footprint_not_found';
+  ref: string;
+  message: string;
+  target: FootprintTarget | null;
+  alternatives: FootprintTarget[];
+}
+
+export interface ComponentInfo {
+  symbol: {
+    libraryId: string | null;
+    library: string;
+    source: string;
+    name: string;
+    footprint: string;
+    fpFilters: string[];
+  };
+  footprint: FootprintResolution;
+  candidates: FootprintTarget[];
+}
+
+export interface FootprintUser {
+  libraryId: string;
+  library: string;
+  name: string;
+  source: string;
+}
+
+export interface FootprintUsers {
+  ref: string;
+  users: FootprintUser[];
+  scope: string[];
 }

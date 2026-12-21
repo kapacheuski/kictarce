@@ -78,7 +78,8 @@ class LibSymbol:
     power_global: bool = False
     pin_names_hidden: bool = False
     pin_numbers_hidden: bool = False
-    pin_name_offset: float = 0.0
+    # None = not set in the file (KiCad default 0.508 mm, or inherited).
+    pin_name_offset: float | None = None
     sub_symbols: list[LibSubSymbol] = field(default_factory=list)
     properties: dict[str, str] = field(default_factory=dict)
 
@@ -279,7 +280,8 @@ def parse_lib_symbol(node: list) -> LibSymbol:
     power_global = bool(sx.child(node, "power"))
     pin_names = sx.child(node, "pin_names")
     pin_names_hidden = sx.flag_value(pin_names, "hide") if pin_names else False
-    pin_name_offset = sx.to_float(sx.atom(sx.child(pin_names, "offset"), 1)) if pin_names else 0.0
+    offset_node = sx.child(pin_names, "offset") if pin_names else None
+    pin_name_offset = sx.to_float(sx.atom(offset_node, 1)) if offset_node else None
     pin_numbers = sx.child(node, "pin_numbers")
     pin_numbers_hidden = sx.flag_value(pin_numbers, "hide") if pin_numbers else False
     props = sx.prop_map(node)

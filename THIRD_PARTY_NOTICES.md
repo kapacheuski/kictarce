@@ -8,6 +8,19 @@ those components:
 
 - **Svelte** — MIT License — <https://github.com/sveltejs/svelte>
 - **PixiJS** — MIT License — <https://github.com/pixijs/pixijs>
+- **three.js** (0.188.0) — MIT License — <https://github.com/mrdoob/three.js>
+  (3D model viewer, including its OrbitControls and VRMLLoader add-ons;
+  loaded lazily in the library explorer).
+- **occt-import-js** (0.0.23) — GNU Lesser General Public License v2.1 —
+  <https://github.com/kovacsv/occt-import-js>. It bundles **Open CASCADE
+  Technology** (LGPL-2.1 with the Open CASCADE exception —
+  <https://dev.opencascade.org/resources/licensing>) compiled to WebAssembly.
+  KicTarce uses the unmodified npm package: its JavaScript loader and
+  `occt-import-js.wasm` are emitted as separate files in the frontend build
+  and loaded dynamically in a Web Worker only when a STEP model is opened, so
+  they can be replaced with another compatible build. The license texts ship
+  in `node_modules/occt-import-js/dist/` (`license.occt-import-js.txt`,
+  `license.occt.txt`); source code is available from the repositories above.
 - **Vite** — MIT License — <https://github.com/vitejs/vite>
 - **TypeScript** — Apache License 2.0 — <https://github.com/microsoft/TypeScript>
 - **Vitest** — MIT License — <https://github.com/vitest-dev/vitest>

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import os
+import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -31,20 +33,39 @@ from .schematic import (
     selected_subsymbols,
 )
 
+# Previews (larger payloads, bounded tightly) and library summaries/counts
+# (small per library, but the stock KiCad libraries alone have ~400 of them).
 _CACHE: dict[str, tuple[tuple, Any]] = {}
+_INDEX_CACHE: dict[str, tuple[tuple, Any]] = {}
+_CACHE_LOCK = threading.Lock()
+_FLIGHTS: dict[str, threading.Lock] = {}
 
 
-def _cache_get(key: str, signature: tuple, loader):
-    cached = _CACHE.get(key)
+def _cache_get(key: str, signature: tuple, loader, *, cache: dict | None = None, limit: int = 512):
+    store = _CACHE if cache is None else cache
+    cached = store.get(key)
     if cached is not None and cached[0] == signature:
         return cached[1]
-    value = loader()
-    _CACHE[key] = (signature, value)
-    if len(_CACHE) > 512:
-        # Keep the cache bounded for long-running servers.
-        for old_key in list(_CACHE.keys())[:128]:
-            _CACHE.pop(old_key, None)
-    return value
+    # Single flight: concurrent requests for the same key wait for one loader.
+    with _CACHE_LOCK:
+        flight = _FLIGHTS.setdefault(key, threading.Lock())
+    with flight:
+        cached = store.get(key)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        value = loader()
+        with _CACHE_LOCK:
+            store[key] = (signature, value)
+            if len(store) > limit:
+                # Keep the cache bounded for long-running servers.
+                for old_key in list(store.keys())[: max(1, limit // 4)]:
+                    store.pop(old_key, None)
+            _FLIGHTS.pop(key, None)
+        return value
+
+
+def _index_cache_get(key: str, signature: tuple, loader):
+    return _cache_get(key, signature, loader, cache=_INDEX_CACHE, limit=8192)
 
 
 def _file_signature(path: Path) -> tuple:
@@ -94,8 +115,26 @@ def parse_library_table(path: Path) -> list[dict[str, str]]:
     return entries
 
 
+def _env_path(*names: str) -> str | None:
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return None
+
+
 def _shared_library_roots(roots: list[Path]) -> tuple[Path | None, Path | None]:
-    """Return (uls_hwlib_root, kicad_current_lib) discovered under viewer roots."""
+    """Return (uls_hwlib_root, kicad_current_lib).
+
+    ``KICAD_CURRENT_LIB`` / ``ULS_HWLIB`` override discovery; otherwise the
+    shared ULS library is looked up under the viewer roots.
+    """
+    env_kicad = _env_path("KICAD_CURRENT_LIB")
+    env_hwlib = _env_path("ULS_HWLIB")
+    if env_kicad or env_hwlib:
+        kicad_lib = Path(env_kicad) if env_kicad else Path(env_hwlib) / "kicad_lib"  # type: ignore[arg-type]
+        hwlib = Path(env_hwlib) if env_hwlib else kicad_lib.parent
+        return hwlib, kicad_lib
     for root in roots:
         candidates = [
             root / "uls-hwlib",
@@ -110,34 +149,114 @@ def _shared_library_roots(roots: list[Path]) -> tuple[Path | None, Path | None]:
     return None, None
 
 
+STOCK_DEFAULTS = {
+    "symbols": "/usr/share/kicad/symbols",
+    "footprints": "/usr/share/kicad/footprints",
+    "3dmodels": "/usr/share/kicad/3dmodels",
+}
+# KiCad versions whose ${KICADn_*_DIR} variables map to the stock libraries.
+_KICAD_VERSIONS = ("", "6", "7", "8", "9", "10")
+
+
+def stock_library_dirs() -> dict[str, Path | None]:
+    """KiCad stock library directories (symbols, footprints, 3dmodels).
+
+    ``KICAD10_*_DIR`` win over ``KICAD_*_DIR``; otherwise the Debian/Ubuntu
+    default under /usr/share/kicad is used when it exists.
+    """
+    out: dict[str, Path | None] = {}
+    for kind, var in (("symbols", "SYMBOL"), ("footprints", "FOOTPRINT"), ("3dmodels", "3DMODEL")):
+        value = _env_path(f"KICAD10_{var}_DIR", f"KICAD_{var}_DIR")
+        if value:
+            out[kind] = Path(value).expanduser()
+        else:
+            default = Path(STOCK_DEFAULTS[kind])
+            out[kind] = default if default.is_dir() else None
+    return out
+
+
+def extra_library_dirs() -> list[Path]:
+    raw = os.environ.get("KICTARCE_LIBRARY_DIRS", "")
+    return [Path(p).expanduser() for p in raw.split(os.pathsep) if p.strip()]
+
+
+def library_variables(roots: list[Path], project_dir: Path | None = None) -> dict[str, str]:
+    """Path variables KiCad library tables and footprints commonly use."""
+    variables: dict[str, str] = {}
+    uls_hwlib, kicad_current_lib = _shared_library_roots(roots)
+    if kicad_current_lib:
+        variables["KICAD_CURRENT_LIB"] = str(kicad_current_lib)
+    if uls_hwlib:
+        variables["ULS_HWLIB"] = str(uls_hwlib)
+    stock = stock_library_dirs()
+    for kind, var in (("symbols", "SYMBOL"), ("footprints", "FOOTPRINT"), ("3dmodels", "3DMODEL")):
+        path = stock.get(kind)
+        # Symbol tables historically fell back to the default path even when
+        # it does not exist; keep that so they resolve to "not found" instead
+        # of "unresolved variable".
+        value = str(path) if path else (STOCK_DEFAULTS[kind] if kind == "symbols" else None)
+        if value is None:
+            continue
+        for version in _KICAD_VERSIONS:
+            variables[f"KICAD{version}_{var}_DIR"] = value
+    if project_dir is not None:
+        variables["KIPRJMOD"] = str(project_dir)
+    return variables
+
+
+_VAR_RE = re.compile(r"\$\{([A-Za-z0-9_]+)\}|\$\(([A-Za-z0-9_]+)\)")
+
+
+def expand_variables(text: str, variables: dict[str, str]) -> tuple[str, list[str]]:
+    """Expand ${VAR} / $(VAR); return (expanded, unresolved variable names)."""
+    missing: list[str] = []
+
+    def repl(match: re.Match) -> str:
+        name = match.group(1) or match.group(2)
+        if name in variables:
+            return variables[name]
+        if name not in missing:
+            missing.append(name)
+        return match.group(0)
+
+    return _VAR_RE.sub(repl, text), missing
+
+
+def allowed_library_roots(roots: list[Path]) -> list[Path]:
+    """Directories library files may be read from: viewer roots + configured libraries."""
+    out: list[Path] = []
+    candidates: list[Path | None] = list(roots)
+    uls_hwlib, kicad_current_lib = _shared_library_roots(roots)
+    candidates.extend([kicad_current_lib])
+    candidates.extend(stock_library_dirs().values())
+    candidates.extend(extra_library_dirs())
+    for path in candidates:
+        if path is None:
+            continue
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved not in out:
+            out.append(resolved)
+    return out
+
+
+def path_within(path: Path, allowed: list[Path]) -> bool:
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return any(resolved == root or resolved.is_relative_to(root) for root in allowed)
+
+
 def resolve_library_uri(uri: str, project_dir: Path, roots: list[Path]) -> Path | None:
     if not uri:
         return None
-    uls_hwlib, kicad_current_lib = _shared_library_roots(roots)
-    replacements = {
-        "${KIPRJMOD}": str(project_dir),
-        "$(KIPRJMOD)": str(project_dir),
-    }
-    env_kicad = os.environ.get("KICAD_CURRENT_LIB")
-    if env_kicad:
-        replacements["${KICAD_CURRENT_LIB}"] = env_kicad
-    elif kicad_current_lib:
-        replacements["${KICAD_CURRENT_LIB}"] = str(kicad_current_lib)
-    env_hwlib = os.environ.get("ULS_HWLIB")
-    if env_hwlib:
-        replacements["${ULS_HWLIB}"] = env_hwlib
-    elif uls_hwlib:
-        replacements["${ULS_HWLIB}"] = str(uls_hwlib)
-    for key, value in replacements.items():
-        uri = uri.replace(key, value)
-    env_symbol_dir = os.environ.get("KICAD10_SYMBOL_DIR") or os.environ.get("KICAD_SYMBOL_DIR")
-    if "${KICAD10_SYMBOL_DIR}" in uri:
-        uri = uri.replace("${KICAD10_SYMBOL_DIR}", env_symbol_dir or "/usr/share/kicad/symbols")
-    if "${KICAD_SYMBOL_DIR}" in uri:
-        uri = uri.replace("${KICAD_SYMBOL_DIR}", env_symbol_dir or "/usr/share/kicad/symbols")
-    if "${" in uri:
+    expanded, missing = expand_variables(uri, library_variables(roots, project_dir))
+    if missing or "${" in expanded:
         return None
-    path = Path(uri).expanduser()
+    path = Path(expanded).expanduser()
     if not path.is_absolute():
         path = project_dir / path
     return path
@@ -167,26 +286,45 @@ def _resolve_footprint_target(path: Path | None) -> tuple[Path, str] | None:
     return None
 
 
+def _table_targets(project_dir: Path, roots: list[Path], table: str, resolver):
+    """Yield (entry, target-or-None, problem) for a project library table.
+
+    Targets outside the viewer roots / configured library directories are
+    never returned (problem = "outside_roots").
+    """
+    allowed = allowed_library_roots(roots)
+    for entry in parse_library_table(project_dir / table):
+        path = resolve_library_uri(entry["uri"], project_dir, roots)
+        if path is None:
+            yield entry, None, "unresolved"
+            continue
+        if not path_within(path, allowed):
+            yield entry, None, "outside_roots"
+            continue
+        target = resolver(path)
+        yield entry, target, None if target is not None else "missing"
+
+
 def _symbol_library_target(project_dir: Path, roots: list[Path], library: str) -> tuple[Path, str]:
-    entries = parse_library_table(project_dir / "sym-lib-table")
-    for entry in entries:
+    for entry, target, problem in _table_targets(project_dir, roots, "sym-lib-table", _resolve_symbol_target):
         if entry["name"] != library:
             continue
-        resolved = _resolve_symbol_target(resolve_library_uri(entry["uri"], project_dir, roots))
-        if resolved is not None:
-            return resolved
+        if problem == "outside_roots":
+            raise PermissionError(f"Symbol library is outside the allowed roots: {library}")
+        if target is not None:
+            return target
         raise FileNotFoundError(f"Symbol library not found: {entry['uri']}")
     raise KeyError(library)
 
 
 def _footprint_library_target(project_dir: Path, roots: list[Path], library: str) -> Path:
-    entries = parse_library_table(project_dir / "fp-lib-table")
-    for entry in entries:
+    for entry, target, problem in _table_targets(project_dir, roots, "fp-lib-table", _resolve_footprint_target):
         if entry["name"] != library:
             continue
-        resolved = _resolve_footprint_target(resolve_library_uri(entry["uri"], project_dir, roots))
-        if resolved is not None:
-            return resolved[0]
+        if problem == "outside_roots":
+            raise PermissionError(f"Footprint library is outside the allowed roots: {library}")
+        if target is not None:
+            return target[0]
         raise FileNotFoundError(f"Footprint library not found: {entry['uri']}")
     raise KeyError(library)
 
@@ -218,40 +356,74 @@ def _symbol_summary(node: list) -> dict[str, Any]:
         "datasheet": props.get("Datasheet", "") or "",
         "pinCount": pin_count,
         "extends": sx.atom(sx.child(node, "extends"), 1, "") or "",
+        "power": sx.child(node, "power") is not None,
+        "fpFilters": (props.get("ki_fp_filters", "") or "").split(),
     }
+
+
+PIN_NAME_OFFSET_DEFAULT = 0.508  # KiCad default when (pin_names (offset ...)) is absent
+
+_TOP_SYMBOL_RE = re.compile(rb"^([ \t]*)\(symbol \"", re.MULTILINE)
+
+
+def _fast_symbol_count(path: Path) -> int:
+    """Count top-level symbols without a full parse.
+
+    KiCad writes one symbol per line start with the same indentation; nested
+    unit symbols are indented deeper. Fall back to parsing when the file does
+    not look like that (e.g. single-line files).
+    """
+    data = path.read_bytes()
+    indents = [m.group(1) for m in _TOP_SYMBOL_RE.finditer(data)]
+    if indents:
+        top = min(indents, key=len)
+        count = sum(1 for i in indents if i == top)
+        if count:
+            return count
+    if b"(symbol" not in data:
+        return 0
+    return len(_load_symbol_nodes_file(path))
+
+
+def symbol_library_count(target: Path, fmt: str) -> int:
+    if fmt == "file":
+        return _index_cache_get(
+            f"symcount:{target}",
+            _file_signature(target),
+            lambda: _fast_symbol_count(target),
+        )
+    try:
+        return sum(1 for _ in target.glob("*.kicad_sym"))
+    except OSError:
+        return 0
+
+
+def footprint_library_count(target: Path) -> int:
+    try:
+        return sum(1 for _ in target.glob("*.kicad_mod"))
+    except OSError:
+        return 0
 
 
 def library_index(project_dir: Path, roots: list[Path]) -> dict[str, Any]:
     symbol_libraries: list[dict[str, Any]] = []
-    for entry in parse_library_table(project_dir / "sym-lib-table"):
-        target = _resolve_symbol_target(resolve_library_uri(entry["uri"], project_dir, roots))
+    for entry, target, _problem in _table_targets(project_dir, roots, "sym-lib-table", _resolve_symbol_target):
         if target is None:
             continue
         path, fmt = target
-        if fmt == "file":
-            # Parsing a whole .kicad_sym just to count symbols is expensive;
-            # cache the count per file (path, mtime, size).
-            count = _cache_get(
-                f"symcount:{path}",
-                _file_signature(path),
-                lambda path=path: len(_load_symbol_nodes_file(path)),
-            )
-        else:
-            count = len(list(path.glob("*.kicad_sym")))
         symbol_libraries.append(
             {
                 "name": entry["name"],
                 "kind": "symbol",
                 "description": entry.get("descr", ""),
                 "format": fmt,
-                "symbolCount": count,
+                "symbolCount": symbol_library_count(path, fmt),
                 "available": True,
             }
         )
 
     footprint_libraries: list[dict[str, Any]] = []
-    for entry in parse_library_table(project_dir / "fp-lib-table"):
-        target = _resolve_footprint_target(resolve_library_uri(entry["uri"], project_dir, roots))
+    for entry, target, _problem in _table_targets(project_dir, roots, "fp-lib-table", _resolve_footprint_target):
         if target is None:
             continue
         path, fmt = target
@@ -261,7 +433,7 @@ def library_index(project_dir: Path, roots: list[Path]) -> dict[str, Any]:
                 "kind": "footprint",
                 "description": entry.get("descr", ""),
                 "format": fmt,
-                "footprintCount": len(list(path.glob("*.kicad_mod"))),
+                "footprintCount": footprint_library_count(path),
                 "available": True,
             }
         )
@@ -274,35 +446,58 @@ def library_index(project_dir: Path, roots: list[Path]) -> dict[str, Any]:
     }
 
 
-def list_symbols(project_dir: Path, roots: list[Path], library: str) -> dict[str, Any]:
-    target, fmt = _symbol_library_target(project_dir, roots, library)
-    files = _symbol_files(target, fmt)
-    signature = (
-        (target, fmt),
-        tuple(_file_signature(f) for f in files),
-    )
+def load_symbol_library(target: Path, fmt: str) -> dict[str, Any]:
+    """Summaries of all symbols in a library plus files that failed to parse.
 
-    def load() -> list[dict[str, Any]]:
+    Cached per library keyed by the (path, mtime, size) of its files.
+    """
+    files = _symbol_files(target, fmt)
+    signature = ((str(target), fmt), tuple(_file_signature(f) for f in files))
+
+    def load() -> dict[str, Any]:
         out: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
         for file in files:
             try:
                 nodes = _load_symbol_nodes_file(file)
-            except Exception:
+            except Exception as exc:
+                errors.append({"file": file.name, "message": str(exc) or exc.__class__.__name__})
                 continue
             for node in nodes:
                 summary = _symbol_summary(node)
                 if summary["name"]:
                     out.append(summary)
         out.sort(key=lambda x: x["name"].lower())
-        return out
+        return {"items": out, "errors": errors}
 
-    symbols = _cache_get(f"symbols:{target}:{fmt}", signature, load)
-    return {"library": library, "symbols": symbols}
+    return _index_cache_get(f"symbols:{target}:{fmt}", signature, load)
+
+
+def cached_symbol_library(target: Path, fmt: str) -> dict[str, Any] | None:
+    """Symbol summaries if this library was already indexed (no parsing otherwise)."""
+    if f"symbols:{target}:{fmt}" not in _INDEX_CACHE:
+        return None
+    return load_symbol_library(target, fmt)
+
+
+def list_symbols_in(target: Path, fmt: str, library: str) -> dict[str, Any]:
+    return {"library": library, "symbols": load_symbol_library(target, fmt)["items"]}
+
+
+def list_symbols(project_dir: Path, roots: list[Path], library: str) -> dict[str, Any]:
+    target, fmt = _symbol_library_target(project_dir, roots, library)
+    return list_symbols_in(target, fmt, library)
 
 
 def _find_symbol_node(target: Path, fmt: str, symbol: str) -> list:
     nodes: list[list] = []
-    for file in _symbol_files(target, fmt):
+    files = _symbol_files(target, fmt)
+    if fmt == "directory":
+        # Symbol folder libraries store one symbol per <name>.kicad_sym.
+        direct = target / f"{symbol}.kicad_sym"
+        if direct in files:
+            files = [direct] + [f for f in files if f != direct]
+    for file in files:
         try:
             nodes.extend(_load_symbol_nodes_file(file))
         except Exception:
@@ -366,6 +561,10 @@ def _extent_from_points(points: list[tuple[float, float]], pad: float = 4.0) -> 
 
 def get_symbol_preview(project_dir: Path, roots: list[Path], library: str, symbol: str) -> dict[str, Any]:
     target, fmt = _symbol_library_target(project_dir, roots, library)
+    return symbol_preview_in(target, fmt, library, symbol)
+
+
+def symbol_preview_in(target: Path, fmt: str, library: str, symbol: str) -> dict[str, Any]:
     files = _symbol_files(target, fmt)
     signature = (
         (target, fmt, symbol),
@@ -390,7 +589,7 @@ def get_symbol_preview(project_dir: Path, roots: list[Path], library: str, symbo
                     lib.pin_names_hidden = base_lib.pin_names_hidden
                 if not lib.pin_numbers_hidden:
                     lib.pin_numbers_hidden = base_lib.pin_numbers_hidden
-                if not lib.pin_name_offset:
+                if lib.pin_name_offset is None:
                     lib.pin_name_offset = base_lib.pin_name_offset
                 lib.power_global = lib.power_global or base_lib.power_global
             except KeyError:
@@ -482,47 +681,125 @@ def get_symbol_preview(project_dir: Path, roots: list[Path], library: str, symbo
             "pinCount": len(pins),
             "unitCount": len(units) or 1,
             "power": lib.power_global,
+            "pinNameOffset": PIN_NAME_OFFSET_DEFAULT if lib.pin_name_offset is None else lib.pin_name_offset,
             "extent": _extent_from_points(bbox_points, 4.0),
         }
 
-    return _cache_get(f"sympreview:{target}:{fmt}:{symbol}", signature, load)
+    return _cache_get(f"sympreview:{target}:{fmt}:{library}:{symbol}", signature, load)
 
 
 def _footprint_files(target: Path) -> list[Path]:
     return sorted(target.glob("*.kicad_mod"))
 
 
+def parse_model_refs(root: list) -> list[dict[str, Any]]:
+    """3D model references of a footprint node, as written in the file."""
+    out: list[dict[str, Any]] = []
+    for model in sx.child_all(root, "model"):
+        path = sx.atom(model, 1, "") or ""
+        if not path:
+            continue
+
+        def xyz(name: str, default: float) -> list[float]:
+            node = sx.child(model, name)
+            inner = sx.child(node, "xyz") if node else None
+            if not inner:
+                return [default, default, default]
+            return [sx.to_float(sx.atom(inner, i), default) for i in (1, 2, 3)]
+
+        offset = xyz("offset", 0.0)
+        if not sx.child(model, "offset") and sx.child(model, "at"):
+            # Legacy (at (xyz ...)) offsets are in inches.
+            offset = [round(v * 25.4, 6) for v in xyz("at", 0.0)]
+        opacity_node = sx.child(model, "opacity")
+        out.append(
+            {
+                "path": path,
+                "offset": offset,
+                "scale": xyz("scale", 1.0),
+                "rotate": xyz("rotate", 0.0),
+                "hide": bool(sx.flag_value(model, "hide")),
+                "opacity": sx.to_float(sx.atom(opacity_node, 1), 1.0) if opacity_node else 1.0,
+            }
+        )
+    return out
+
+
+EMBED_PREFIX = "kicad-embed://"
+
+
+def parse_embedded_files(root: list) -> list[str]:
+    """Names of files embedded in a footprint (KiCad 9+ ``embedded_files``)."""
+    block = sx.child(root, "embedded_files") if isinstance(root, list) else None
+    if not block:
+        return []
+    return [sx.atom(sx.child(f, "name"), 1, "") or "" for f in sx.child_all(block, "file")]
+
+
 def _footprint_summary(path: Path) -> dict[str, Any]:
+    return _footprint_summary_checked(path)[0]
+
+
+def _footprint_summary_checked(path: Path) -> tuple[dict[str, Any], str | None]:
+    error: str | None = None
     try:
         root = sx.parse_one(path.read_text(encoding="utf-8"))
-    except Exception:
+        if not isinstance(root, list) or not root or root[0] not in ("footprint", "module"):
+            error = "not a KiCad footprint"
+    except Exception as exc:
         root = []
-    name = sx.atom(root, 1, "") if isinstance(root, list) else ""
-    return {
-        "name": name or path.stem,
-        "description": sx.atom(sx.child(root, "descr"), 1, "") if isinstance(root, list) else "",
-        "tags": sx.atom(sx.child(root, "tags"), 1, "") if isinstance(root, list) else "",
-        "layer": sx.atom(sx.child(root, "layer"), 1, "F.Cu") if isinstance(root, list) else "F.Cu",
-        "padCount": len(sx.child_all(root, "pad")) if isinstance(root, list) else 0,
-    }
+        error = str(exc) or exc.__class__.__name__
+    ok = isinstance(root, list) and error is None
+    name = sx.atom(root, 1, "") if ok else ""
+    return (
+        {
+            "name": name or path.stem,
+            "file": path.stem,
+            "description": (sx.atom(sx.child(root, "descr"), 1, "") or "") if ok else "",
+            "tags": (sx.atom(sx.child(root, "tags"), 1, "") or "") if ok else "",
+            "layer": (sx.atom(sx.child(root, "layer"), 1, "F.Cu") or "F.Cu") if ok else "F.Cu",
+            "padCount": len(sx.child_all(root, "pad")) if ok else 0,
+            "models": [m["path"] for m in parse_model_refs(root)] if ok else [],
+            "embedded": parse_embedded_files(root) if ok else [],
+        },
+        error,
+    )
+
+
+def load_footprint_library(target: Path) -> dict[str, Any]:
+    """Summaries of all footprints in a .pretty plus files that failed to parse."""
+    signature = (_dir_signature(target, "*.kicad_mod"),)
+
+    def load() -> dict[str, Any]:
+        out: list[dict[str, Any]] = []
+        errors: list[dict[str, str]] = []
+        for file in _footprint_files(target):
+            summary, error = _footprint_summary_checked(file)
+            if error:
+                errors.append({"file": file.name, "message": error})
+            if summary["name"]:
+                out.append(summary)
+        out.sort(key=lambda x: x["name"].lower())
+        return {"items": out, "errors": errors}
+
+    return _index_cache_get(f"footprints:{target}", signature, load)
+
+
+def footprint_names(target: Path) -> set[str]:
+    """Footprint names (file stems) of a .pretty library, cheap (no parsing)."""
+    try:
+        return {f.stem for f in target.glob("*.kicad_mod")}
+    except OSError:
+        return set()
+
+
+def list_footprints_in(target: Path, library: str) -> dict[str, Any]:
+    return {"library": library, "footprints": load_footprint_library(target)["items"]}
 
 
 def list_footprints(project_dir: Path, roots: list[Path], library: str) -> dict[str, Any]:
     target = _footprint_library_target(project_dir, roots, library)
-    files = _footprint_files(target)
-    signature = (_dir_signature(target, "*.kicad_mod"),)
-
-    def load() -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for file in files:
-            summary = _footprint_summary(file)
-            if summary["name"]:
-                out.append(summary)
-        out.sort(key=lambda x: x["name"].lower())
-        return out
-
-    footprints = _cache_get(f"footprints:{target}", signature, load)
-    return {"library": library, "footprints": footprints}
+    return list_footprints_in(target, library)
 
 
 def _find_footprint_file(target: Path, name: str) -> Path:
@@ -579,6 +856,10 @@ def get_footprint_preview(
     project_dir: Path, roots: list[Path], library: str, footprint: str
 ) -> dict[str, Any]:
     target = _footprint_library_target(project_dir, roots, library)
+    return footprint_preview_in(target, library, footprint)
+
+
+def footprint_preview_in(target: Path, library: str, footprint: str) -> dict[str, Any]:
     signature = (_dir_signature(target, "*.kicad_mod"), footprint)
 
     def load() -> dict[str, Any]:
@@ -756,6 +1037,8 @@ def get_footprint_preview(
             "padCount": len(pads),
             "layers": layers,
             "extent": _extent_from_points(bbox_points, 3.0),
+            "modelRefs": parse_model_refs(root),
+            "embeddedFiles": parse_embedded_files(root),
         }
 
-    return _cache_get(f"fppreview:{target}:{footprint}", signature, load)
+    return _cache_get(f"fppreview:{target}:{library}:{footprint}", signature, load)

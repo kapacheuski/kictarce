@@ -15,6 +15,8 @@
     chevron: '<path d="m9 6 6 6-6 6"/>',
     'chevron-down': '<path d="m6 9 6 6 6-6"/>',
     star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z"/>',
+    swap: '<path d="M7 7h12l-3-3M17 17H5l3 3"/>',
+    cube: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/>',
     library:
       '<path d="M5 4h4v16H5zM11 4h4v16h-4zM17 6l3.5-1 2.5 13-3.5 1z"/><path d="M7 8h.01M7 12h.01M13 8h.01M13 12h.01"/>',

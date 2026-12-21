@@ -42,6 +42,7 @@ from .projects_io import (
     import_uploaded_zip,
 )
 from .service import EncodedPayload, ProjectManager
+from kicad import catalog as lib_catalog
 from kicad.library import (
     get_footprint_preview,
     get_symbol_preview,
@@ -1252,6 +1253,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return err
         try:
             return list_symbols(project_dir, manager(request).roots, library)
+        except PermissionError as exc:
+            return error_response(403, "forbidden", str(exc) or "Library is outside the allowed roots")
         except KeyError:
             return error_response(404, "library_not_found", f"Symbol library not found: {library}")
         except FileNotFoundError as exc:
@@ -1272,6 +1275,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return err
         try:
             return get_symbol_preview(project_dir, manager(request).roots, library, symbol)
+        except PermissionError as exc:
+            return error_response(403, "forbidden", str(exc) or "Library is outside the allowed roots")
         except KeyError:
             return error_response(404, "symbol_not_found", f"Symbol not found: {symbol}")
         except FileNotFoundError as exc:
@@ -1291,6 +1296,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return err
         try:
             return list_footprints(project_dir, manager(request).roots, library)
+        except PermissionError as exc:
+            return error_response(403, "forbidden", str(exc) or "Library is outside the allowed roots")
         except KeyError:
             return error_response(404, "library_not_found", f"Footprint library not found: {library}")
         except FileNotFoundError as exc:
@@ -1310,7 +1317,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if err is not None or project_dir is None:
             return err
         try:
-            return get_footprint_preview(project_dir, manager(request).roots, library, footprint)
+            preview = dict(get_footprint_preview(project_dir, manager(request).roots, library, footprint))
+            preview["models"] = lib_catalog.resolve_model_refs(
+                _catalog(request), preview.get("modelRefs", []), project_dir, preview.get("embeddedFiles", [])
+            )
+            return preview
+        except PermissionError as exc:
+            return error_response(403, "forbidden", str(exc) or "Library is outside the allowed roots")
         except KeyError:
             return error_response(404, "footprint_not_found", f"Footprint not found: {footprint}")
         except FileNotFoundError as exc:
@@ -1318,6 +1331,127 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             logger.exception("Footprint preview failed")
             return error_response(422, "library_error", str(exc))
+
+    # --- Library catalog (all accessible libraries, project independent) ---
+    def _catalog(request: Request) -> lib_catalog.Catalog:
+        mgr = manager(request)
+        return lib_catalog.get_catalog(mgr.roots, mgr.project_dirs())
+
+    def _catalog_call(what: str, fn):
+        try:
+            return fn()
+        except PermissionError:
+            return error_response(403, "forbidden", "Path is outside the allowed library roots")
+        except KeyError as exc:
+            return error_response(404, "not_found", f"{what} not found: {exc.args[0] if exc.args else ''}")
+        except FileNotFoundError as exc:
+            return error_response(404, "not_found", f"{what} not found: {exc}")
+        except ValueError as exc:
+            return error_response(400, "bad_request", str(exc))
+        except Exception as exc:
+            logger.exception("Catalog request failed: %s", what)
+            return error_response(422, "library_error", str(exc))
+
+    @app.get("/api/catalog")
+    def catalog_index(request: Request):
+        return _catalog_call("Catalog", lambda: lib_catalog.catalog_index(_catalog(request)))
+
+    @app.get("/api/catalog/symbols")
+    def catalog_symbols(request: Request, lib: str = Query(...)):
+        return _catalog_call("Symbol library", lambda: lib_catalog.list_symbols(_catalog(request), lib))
+
+    @app.get("/api/catalog/symbol")
+    def catalog_symbol(request: Request, lib: str = Query(...), name: str = Query(...)):
+        return _catalog_call("Symbol", lambda: lib_catalog.symbol_preview(_catalog(request), lib, name))
+
+    @app.get("/api/catalog/footprints")
+    def catalog_footprints(request: Request, lib: str = Query(...)):
+        return _catalog_call("Footprint library", lambda: lib_catalog.list_footprints(_catalog(request), lib))
+
+    @app.get("/api/catalog/footprint")
+    def catalog_footprint(request: Request, lib: str = Query(...), name: str = Query(...)):
+        return _catalog_call("Footprint", lambda: lib_catalog.footprint_preview(_catalog(request), lib, name))
+
+    @app.get("/api/catalog/component")
+    def catalog_component(
+        request: Request,
+        lib: str = Query(...),
+        name: str = Query(...),
+        project: str | None = Query(default=None),
+    ):
+        def run():
+            catalog = _catalog(request)
+            if project:
+                return lib_catalog.project_component_info(
+                    catalog, manager(request).resolve_project_dir(project), lib, name
+                )
+            return lib_catalog.component_info(catalog, lib, name)
+
+        return _catalog_call("Symbol", run)
+
+    @app.get("/api/catalog/footprint-users")
+    def catalog_footprint_users(
+        request: Request,
+        lib: str | None = Query(default=None),
+        name: str | None = Query(default=None),
+        ref: str | None = Query(default=None),
+    ):
+        def run():
+            catalog = _catalog(request)
+            if ref:
+                lib_name, sep, fp_name = ref.partition(":")
+                if not sep or not lib_name or not fp_name:
+                    raise ValueError("ref must be 'Library:Footprint'")
+            elif lib and name:
+                lib_name, fp_name = lib_catalog.get_library(catalog, lib, "footprint").name, name
+            else:
+                raise ValueError("Pass lib and name, or ref")
+            return lib_catalog.footprint_users(catalog, lib_name, fp_name)
+
+        return _catalog_call("Footprint", run)
+
+    @app.get("/api/catalog/search")
+    def catalog_search(
+        request: Request,
+        q: str = Query(default=""),
+        kind: str = Query(default="symbol"),
+        source: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=2000),
+    ):
+        sources = [s for s in source.split(",") if s] if source else None
+        return _catalog_call(
+            "Search", lambda: lib_catalog.search(_catalog(request), q, kind, sources, limit)
+        )
+
+    @app.get("/api/catalog/models")
+    def catalog_models(request: Request, root: str = Query(...), folder: str | None = Query(default=None)):
+        return _catalog_call("3D model folder", lambda: lib_catalog.list_models(_catalog(request), root, folder))
+
+    @app.get("/api/catalog/model")
+    def catalog_model(request: Request, id: str = Query(...)):
+        return _catalog_call("3D model", lambda: lib_catalog.model_info(_catalog(request), id))
+
+    @app.get("/api/catalog/model-file")
+    def catalog_model_file(request: Request, id: str = Query(...)):
+        def serve():
+            path = lib_catalog.resolve_model_file(_catalog(request), id)
+            media = {
+                "step": "model/step",
+                "wrl": "model/vrml",
+                "wrz": "application/gzip",
+            }.get(lib_catalog.model_format(path) or "", "application/octet-stream")
+            return FileResponse(path, media_type=media, headers={"Cache-Control": "private, max-age=300"})
+
+        return _catalog_call("3D model", serve)
+
+    @app.get("/api/catalog/checks")
+    def catalog_checks(request: Request, source: str | None = Query(default=None)):
+        def run():
+            catalog = _catalog(request)
+            keys = [s for s in source.split(",") if s] if source else [s.key for s in catalog.sources if s.key != "kicad"]
+            return lib_catalog.run_checks(catalog, keys)
+
+        return _catalog_call("Library source", run)
 
     # Static frontend (production build).
     dist = settings.frontend_dist

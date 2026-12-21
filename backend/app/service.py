@@ -359,6 +359,10 @@ class ProjectManager:
             )
         return summary
 
+    def project_dirs(self) -> dict[str, Path]:
+        """Indexed project ids and directories (rescans only when stale)."""
+        return dict(self._project_index())
+
     def resolve_project_dir(self, project_id: str) -> Path:
         index = self._project_index()
         directory = index.get(project_id)

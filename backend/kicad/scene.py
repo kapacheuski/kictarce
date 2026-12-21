@@ -277,6 +277,7 @@ def _symbol_scene(
                 "pins": pin_records_out,
                 "showPinNames": not (lib.pin_names_hidden if lib else True),
                 "showPinNumbers": not (lib.pin_numbers_hidden if lib else True),
+                "pinNameOffset": 0.508 if lib is None or lib.pin_name_offset is None else lib.pin_name_offset,
             }
         )
     return symbols_out

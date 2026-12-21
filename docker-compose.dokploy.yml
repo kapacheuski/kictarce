@@ -46,12 +46,26 @@ services:
       KICTARCE_GITHUB_APP_INSTALLATION_ID: "${KICTARCE_GITHUB_APP_INSTALLATION_ID:-}"
       KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH: "${KICTARCE_GITHUB_APP_PRIVATE_KEY_PATH:-}"
       KICTARCE_GITHUB_APP_PRIVATE_KEY: "${KICTARCE_GITHUB_APP_PRIVATE_KEY:-}"
+      # Library explorer (optional). KiCad stock libraries are not in the image;
+      # mount them (see volumes) and uncomment. KICTARCE_LIBRARY_DIRS is a
+      # ":"-separated list of extra library roots (symbols/, footprints/,
+      # packages3d/ or 3dmodels/ inside each). The shared ULS library is found
+      # under /projects (uls-hwlib/kicad_lib) or via KICAD_CURRENT_LIB.
+      # KICAD10_SYMBOL_DIR: /usr/share/kicad/symbols
+      # KICAD10_FOOTPRINT_DIR: /usr/share/kicad/footprints
+      # KICAD10_3DMODEL_DIR: /usr/share/kicad/3dmodels
+      # KICTARCE_LIBRARY_DIRS: /libraries/extra
+      # KICAD_CURRENT_LIB: /projects/uls-hwlib/kicad_lib
     volumes:
       # Optional read-only host projects directory. Projects can also be added
       # from the viewer UI (Git/ZIP) and stored in /data/projects instead.
       - "${VIEWER_PROJECTS_DIR:-/srv/kictarce-projects}:/projects:ro"
       # Writable persistent application data (SQLite auth database + imported projects).
       - kictarce-data:/data
+      # Optional read-only KiCad stock libraries / extra library roots for the
+      # library explorer (pair with the KICAD10_*_DIR variables above).
+      # - "/usr/share/kicad:/usr/share/kicad:ro"
+      # - "/path/to/extra-libraries:/libraries/extra:ro"
     healthcheck:
       test:
         [

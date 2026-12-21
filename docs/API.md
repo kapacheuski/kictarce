@@ -140,6 +140,57 @@ Findings are cached by revision and refreshed when files change; the browser
 maps `sheet`/`x`/`y` or `layer`/`x`/`y` to scene markers and focuses them on
 click.
 
+## Library explorer
+
+Project scope (libraries from one project's `sym-lib-table` / `fp-lib-table`;
+entries outside the allowed roots are skipped and return `403`):
+
+- `GET /api/libraries?project=…`
+- `GET /api/libraries/symbols?project=…&library=…`,
+  `GET /api/libraries/symbol?project=…&library=…&symbol=…`
+- `GET /api/libraries/footprints?project=…&library=…`,
+  `GET /api/libraries/footprint?project=…&library=…&footprint=…` (includes
+  `models`, see below)
+
+Catalog (all accessible libraries, independent of projects; library ids are
+`<source>:<symbol|footprint>:<name>`, sources `uls`, `kicad`, `extraN`,
+`project`):
+
+- `GET /api/catalog` — `sources`, `symbolLibraries`, `footprintLibraries`
+  (`id`, `source`, `name`, `count`, `path`, `projects`), `modelRoots`,
+  `variables` (resolved path variables) and `stock` directories.
+- `GET /api/catalog/symbols?lib=<id>` → `{library, symbols, errors}`;
+  `GET /api/catalog/symbol?lib=<id>&name=…` → symbol preview.
+- `GET /api/catalog/footprints?lib=<id>` → `{library, footprints, errors}`
+  (each footprint has `file` — the name used in `Library:Footprint` — and its
+  raw `models`); `GET /api/catalog/footprint?lib=<id>&name=…` → footprint
+  preview with `models: [{path, resolved, exists, status
+  (ok|embedded|missing|unresolved|outside_roots), unresolved, format, offset,
+  scale, rotate, hide, opacity, modelId}]`.
+- `GET /api/catalog/component?lib=<id>&name=…[&project=…]` → `{symbol, footprint
+  {status (ok|empty|invalid|library_not_found|footprint_not_found), ref,
+  message, target, alternatives}, candidates}` — the symbol's resolved
+  footprint (with `project`, `lib` is a project library nickname and the
+  project's fp-lib-table is used); `candidates` match `ki_fp_filters` when the
+  field is empty.
+- `GET /api/catalog/footprint-users?lib=<id>&name=…` (or `?ref=Lib:Footprint`)
+  → `{ref, users [{libraryId, library, name, source}], scope}`.
+- `GET /api/catalog/search?q=…&kind=symbol|footprint|model[&source=a,b][&limit=200]`
+  → `{results, total, truncated, elapsedMs, librariesSearched}`. All
+  whitespace-separated terms must match (name, value, description, keywords,
+  tags; for models the relative path).
+- `GET /api/catalog/models?root=<key>[&folder=<rel>]` → folders (with counts)
+  and, with `folder`, the model files `{id, name, path, folder, size, format}`.
+- `GET /api/catalog/model?id=<modelId>` → file info plus `usedBy` footprints.
+- `GET /api/catalog/model-file?id=<modelId>` → the model bytes. Ids are
+  `<root key>:<relative path>`; only files with a 3D model extension inside a
+  known 3D root or project directory are served.
+- `GET /api/catalog/checks[?source=uls,project]` → `{sources (timings),
+  summary {total, bySeverity, byKind, bySource}, issues [{severity, kind,
+  source, library, libraryName, item, message, target}], truncated}`. Without
+  `source`, every source except `kicad` is checked. Results are cached per
+  source until a library file changes.
+
 ## Events (SSE)
 
 ```http
