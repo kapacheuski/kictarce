@@ -2696,12 +2696,14 @@ export class SceneViewport {
             ? theme.value || theme.symbolField
             : theme.symbolField;
     const { ax, ay } = textAnchor(field.justify || '');
+    // KiCad stores symbol field angles relative to the symbol orientation.
+    const fieldAngle = (field.angle || 0) + (sym.angle || 0);
     const t = makeText(field.value, field.fontSize || 1.27, color, {
       font: FONT_MONO,
       weight: field.name === 'Reference' ? '600' : '400',
       ax,
       ay,
-      rotation: normalizeTextRotation(field.angle || 0),
+      rotation: normalizeTextRotation(fieldAngle),
     });
     t.position.set(field.x, field.y);
     return t;
