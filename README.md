@@ -67,9 +67,8 @@ property details.
 make bootstrap
 
 # Build frontend and serve on port 8091 with projects from the workspace.
-# Either configure an admin (see "Authentication and users") or explicitly
-# run without login for a local single-user viewer:
-KICTARCE_AUTH=off make serve VIEWER_ROOTS=/path/to/projects PORT=8091 HOST=127.0.0.1
+# With no admin configured this runs in open mode (see "Authentication and users").
+make serve VIEWER_ROOTS=/path/to/projects PORT=8091
 ```
 
 Or manually:
@@ -78,8 +77,8 @@ Or manually:
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements-dev.txt
 cd frontend && npm install && npm run build && cd ..
-KICTARCE_AUTH=off VIEWER_ROOTS=/path/to/projects \
-  .venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8091
+VIEWER_ROOTS=/path/to/projects \
+  .venv/bin/uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8091
 ```
 
 Open <http://127.0.0.1:8091/> (or the machine's Tailscale/VPN address on the
@@ -89,18 +88,22 @@ server scans up to 6 levels deep for directories containing `.kicad_pro` or
 
 ### Authentication and users
 
-Authentication is **on by default**. `KICTARCE_AUTH` unset, `auto`, `1`/`on`
-all mean "login required": the server refuses to start until an administrator
-exists (bootstrapped from `KICTARCE_ADMIN_PASSWORD`/`_HASH`, or created with the
-CLI). Configure an initial administrator:
+`KICTARCE_AUTH=on` (or `1`/`true`/`yes`) requires login: the server refuses
+to start until an administrator exists (bootstrapped from
+`KICTARCE_ADMIN_PASSWORD`/`_HASH`, or created with the CLI). The Docker compose
+files set `KICTARCE_AUTH=on`. With `KICTARCE_AUTH` unset or `auto` (typical
+local runs), login is required as soon as admin credentials are configured or
+the user database has users (an unreadable database also counts, so it fails
+closed); otherwise the server starts in open mode. Configure an initial
+administrator:
 
 ```bash
 export KICTARCE_ADMIN_USERNAME=admin
 export KICTARCE_ADMIN_PASSWORD='choose-a-strong-password'
 ```
 
-**Open mode** (no login) is used only when `KICTARCE_AUTH=off` (or `0`,
-`false`, `no`) is set explicitly. In open mode:
+**Open mode** (no login) is used with `KICTARCE_AUTH=off` (or `0`, `false`,
+`no`), or in auto mode with no users. In open mode:
 
 - read-only viewing (projects, scenes, BOM, nets, library explorer) is
   available to anyone who can reach the server;

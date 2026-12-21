@@ -128,7 +128,9 @@ def _run_git(
 ) -> tuple[int, str, str]:
     try:
         result = subprocess.run(
-            git_command(args),
+            # Without app-supplied credentials, let the server user's own git
+            # credential helpers authenticate (e.g. a local `gh` login).
+            git_command(args, keep_credential_helpers=not (extra_env or {}).get("GIT_CONFIG_KEY_0")),
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,

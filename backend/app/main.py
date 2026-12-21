@@ -201,7 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 logger.info("Authentication enabled (SQLite store: %s)", store.db_path)
         if not settings.auth_enabled:
             logger.warning(
-                "Authentication is DISABLED (KICTARCE_AUTH=off): projects are readable by anyone who can "
+                "Authentication is DISABLED (KICTARCE_AUTH=off, or auto with no users): projects are readable by anyone who can "
                 "reach this server; admin and mutating requests are accepted only from localhost."
             )
         app.state.auth = store

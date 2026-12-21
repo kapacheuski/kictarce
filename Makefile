@@ -3,10 +3,7 @@ PYTHON ?= python3
 VENV ?= .venv
 VIEWER_ROOTS ?= $(abspath $(CURDIR)/..)
 PORT ?= 8091
-HOST ?= 127.0.0.1
-# Local runs default to open mode (loopback only); set KICTARCE_AUTH=on and the
-# admin settings to run with login.
-KICTARCE_AUTH ?= off
+HOST ?= 0.0.0.0
 URL ?= http://127.0.0.1:$(PORT)
 DOCKER_COMPOSE ?= docker compose
 COMPOSE_FILE ?= deploy/docker-compose.yml
@@ -41,7 +38,7 @@ install-frontend:
 	cd frontend && npm install
 
 dev-backend: install-backend
-	KICTARCE_AUTH="$(KICTARCE_AUTH)" VIEWER_ROOTS="$(VIEWER_ROOTS)" $(VENV)/bin/uvicorn app.main:app --app-dir backend --host $(HOST) --port $(PORT) --reload
+	VIEWER_ROOTS="$(VIEWER_ROOTS)" $(VENV)/bin/uvicorn app.main:app --app-dir backend --host $(HOST) --port $(PORT) --reload
 
 dev-frontend: install-frontend
 	cd frontend && npm run dev
@@ -50,7 +47,7 @@ build-frontend: install-frontend
 	cd frontend && npm run build
 
 serve: build-frontend install-backend
-	KICTARCE_AUTH="$(KICTARCE_AUTH)" VIEWER_ROOTS="$(VIEWER_ROOTS)" $(VENV)/bin/uvicorn app.main:app --app-dir backend --host $(HOST) --port $(PORT)
+	VIEWER_ROOTS="$(VIEWER_ROOTS)" $(VENV)/bin/uvicorn app.main:app --app-dir backend --host $(HOST) --port $(PORT)
 
 test-backend: install-backend
 	cd backend && ../$(VENV)/bin/pytest

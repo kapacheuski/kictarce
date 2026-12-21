@@ -142,15 +142,29 @@ def test_auth_db_errors_fail_closed(tmp_path):
     assert _auth_db_has_users(tmp_path / "missing.db") is False
 
 
-def test_auth_enabled_unless_explicitly_off(monkeypatch, tmp_path):
+def test_auth_mode_resolution(monkeypatch, tmp_path):
     monkeypatch.setenv("KICTARCE_INTERNAL_DIR", str(tmp_path / "data" / "projects"))
     monkeypatch.setenv("VIEWER_ROOTS", str(tmp_path))
-    for value in (None, "auto", "1", "on", "garbage"):
+    monkeypatch.delenv("KICTARCE_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("KICTARCE_ADMIN_PASSWORD_HASH", raising=False)
+    for value in ("1", "on", "garbage"):
+        monkeypatch.setenv("KICTARCE_AUTH", value)
+        assert load_settings().auth_enabled is True, value
+    # Auto with no users and no admin credentials: open (local) mode.
+    for value in (None, "auto"):
         if value is None:
             monkeypatch.delenv("KICTARCE_AUTH", raising=False)
         else:
             monkeypatch.setenv("KICTARCE_AUTH", value)
-        assert load_settings().auth_enabled is True, value
+        assert load_settings().auth_enabled is False, value
+    # Auto with admin credentials, or an unreadable user DB: on.
+    monkeypatch.delenv("KICTARCE_AUTH", raising=False)
+    monkeypatch.setenv("KICTARCE_ADMIN_PASSWORD", "secret-password")
+    assert load_settings().auth_enabled is True
+    monkeypatch.delenv("KICTARCE_ADMIN_PASSWORD")
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "auth.db").write_bytes(b"not a sqlite database" * 100)
+    assert load_settings().auth_enabled is True
     for value in ("off", "0", "false", "no"):
         monkeypatch.setenv("KICTARCE_AUTH", value)
         assert load_settings().auth_enabled is False, value

@@ -125,11 +125,20 @@ def load_settings() -> Settings:
     admin_password = os.environ.get("KICTARCE_ADMIN_PASSWORD") or None
     admin_password_hash = os.environ.get("KICTARCE_ADMIN_PASSWORD_HASH") or None
 
-    # Authentication is on unless explicitly disabled with KICTARCE_AUTH=off
-    # (or 0/false/no). "auto"/unset behaves like "on": the server refuses to
-    # start until an admin password or an existing user is configured.
+    # KICTARCE_AUTH=on/off forces the mode. Unset/"auto" (local runs) turns
+    # authentication on when admin credentials are configured or the user DB
+    # has users (an unreadable DB counts as "has users": fail closed), and
+    # otherwise starts in open mode, where admin and mutating requests are
+    # still accepted only from localhost. The Docker compose files set
+    # KICTARCE_AUTH=on explicitly.
     auth_raw = os.environ.get("KICTARCE_AUTH", "auto").strip().lower()
-    auth_enabled = auth_raw not in ("0", "false", "no", "off")
+    if auth_raw in ("0", "false", "no", "off"):
+        auth_enabled = False
+    elif auth_raw in ("", "auto"):
+        resolved_db = auth_db if auth_db is not None else (internal_dir.parent / "auth.db").resolve()
+        auth_enabled = bool(admin_password or admin_password_hash) or _auth_db_has_users(resolved_db)
+    else:
+        auth_enabled = True
 
     try:
         session_days = max(1, int(os.environ.get("KICTARCE_SESSION_DAYS", "30")))
