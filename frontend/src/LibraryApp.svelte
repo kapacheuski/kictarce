@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fetchProjects } from './lib/api';
+  import { copyText } from './lib/clipboard';
   import {
     fetchFootprintPreview,
     fetchLibraries,
@@ -263,10 +264,11 @@
   async function copyFullName() {
     if (!selectedLibrary || !selectedItem) return;
     try {
-      await navigator.clipboard.writeText(`${selectedLibrary}:${selectedItem}`);
-      copied = true;
-      if (copyTimer) window.clearTimeout(copyTimer);
-      copyTimer = window.setTimeout(() => (copied = false), 1600);
+      if (await copyText(`${selectedLibrary}:${selectedItem}`)) {
+        copied = true;
+        if (copyTimer) window.clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => (copied = false), 1600);
+      }
     } catch {}
   }
 

@@ -3,6 +3,9 @@
   import { app } from '../lib/state.svelte';
   import { paletteFor } from '../lib/theme';
   import { SceneViewport, type PaneKind, type ViewportState } from '../lib/render/SceneViewport';
+  import { copyText } from '../lib/clipboard';
+  import { downloadVectorPdf, type PdfTheme } from '../lib/pdfExport';
+  import PdfExportDialog from './PdfExportDialog.svelte';
   import type { HoverInfo } from '../lib/types';
   import Icon from './Icon.svelte';
 
@@ -13,6 +16,9 @@
   let initialized = $state(false);
   let zoomPct = $state(100);
   let copied = $state(false);
+  let exportingPdf = $state(false);
+  let pdfDialogOpen = $state(false);
+  let pdfTheme = $state<PdfTheme>('dark');
   let destroyed = false;
   let lastRevealKey = '';
 
@@ -154,10 +160,56 @@
     if (ref && viewport && paneShown()) viewport.fitToRef(ref);
   }
 
+  function exportFilename(): string {
+    const project = (app.projectId.split('/').pop() || 'project').replace(/[^A-Za-z0-9._-]+/g, '_');
+    if (kind === 'schematic') {
+      const sheet = app.schScene?.sheetName || app.schScene?.file || 'schematic';
+      return `${project}-${sheet.replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
+    }
+    const board = (app.pcbScene?.file || 'pcb').replace(/\.kicad_pcb$/i, '').replace(/[^A-Za-z0-9._-]+/g, '_');
+    return `${project}-${board}.pdf`;
+  }
+
+  function openPdfDialog() {
+    if (!scene || exportingPdf) return;
+    pdfTheme = app.resolvedTheme === 'light' ? 'light' : 'dark';
+    pdfDialogOpen = true;
+  }
+
+  function exportPdf(theme: PdfTheme) {
+    if (!viewport || !scene || exportingPdf) return;
+    exportingPdf = true;
+    try {
+      const snapshot = currentState();
+      const projectTitle = app.project?.title || app.projectId;
+      const part = kind === 'schematic' ? app.schScene?.sheetName || 'Schematic' : 'PCB';
+      downloadVectorPdf(
+        scene,
+        {
+          highlighted: snapshot.highlighted,
+          selectedRef: snapshot.selectedRef,
+          dimStrength: snapshot.dimStrength,
+          pcbAppearance: snapshot.pcbAppearance,
+          schematicAppearance: snapshot.schematicAppearance,
+        },
+        theme,
+        exportFilename(),
+        `KicTarce - ${projectTitle} - ${part}`,
+      );
+      pdfDialogOpen = false;
+      app.showToast('PDF exported', 'info');
+    } catch (err) {
+      app.showToast(`PDF export failed: ${(err as Error).message}`, 'error');
+    } finally {
+      exportingPdf = false;
+    }
+  }
+
   async function copyLink() {
     try {
       app.syncUrl();
-      await navigator.clipboard.writeText(window.location.href);
+      const ok = await copyText(window.location.href);
+      if (!ok) throw new Error('clipboard unavailable');
       copied = true;
       setTimeout(() => (copied = false), 1400);
       app.showToast('View link copied', 'info');
@@ -258,6 +310,14 @@
         Fit
       </button>
       <span class="zoom-readout">{zoomPct}%</span>
+      <button
+        title="Export this view as PDF"
+        disabled={!scene || exportingPdf}
+        onclick={openPdfDialog}
+      >
+        <Icon name="download" size={13} />
+        PDF
+      </button>
       <button title={copied ? 'Copied!' : 'Copy view link'} onclick={copyLink}>
         <Icon name={copied ? 'check' : 'copy'} size={13} />
       </button>
@@ -285,5 +345,17 @@
     <div class="pane-overlay-state">
       <div class="state-card"><Icon name="info" size={17} /><span>No scene loaded.</span></div>
     </div>
+  {/if}
+
+  {#if pdfDialogOpen}
+    <PdfExportDialog
+      {kind}
+      initialTheme={pdfTheme}
+      busy={exportingPdf}
+      onExport={exportPdf}
+      onClose={() => {
+        if (!exportingPdf) pdfDialogOpen = false;
+      }}
+    />
   {/if}
 </div>
