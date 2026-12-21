@@ -170,7 +170,7 @@ def test_auth_mode_resolution(monkeypatch, tmp_path):
         assert load_settings().auth_enabled is False, value
 
 
-def test_auth_enabled_without_users_refuses_to_start(tmp_path):
+def test_auth_enabled_without_users_allows_first_run_setup(tmp_path):
     settings = Settings(
         roots=[FIXTURE.parent],
         watch=False,
@@ -178,10 +178,37 @@ def test_auth_enabled_without_users_refuses_to_start(tmp_path):
         internal_dir=tmp_path / "data" / "projects",
         auth_enabled=True,
         auth_db=tmp_path / "data" / "auth.db",
+        cookie_secure=False,
     )
-    with pytest.raises(RuntimeError, match="KICTARCE_AUTH=off"):
-        with TestClient(create_app(settings)):
-            pass
+    with TestClient(create_app(settings), client=("127.0.0.1", 40000)) as client:
+        me = client.get("/api/auth/me").json()
+        assert me["authEnabled"] is True
+        assert me["needsSetup"] is True
+        assert client.get("/api/projects").status_code == 401
+        bad = client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "short"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert bad.status_code == 422
+        created = client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "adminpass123"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert created.status_code == 200, created.text
+        assert created.json()["user"]["role"] == "admin"
+        assert "kictarce_session=" in created.headers.get("set-cookie", "")
+        me = client.get("/api/auth/me").json()
+        assert me["authenticated"] is True
+        assert me["needsSetup"] is False
+        assert client.get("/api/projects").status_code == 200
+        again = client.post(
+            "/api/auth/setup",
+            json={"username": "other", "password": "anotherpass1"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert again.status_code == 409
 
 
 def _open_client(tmp_path: Path, host: str) -> TestClient:

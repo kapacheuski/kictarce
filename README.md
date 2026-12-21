@@ -88,9 +88,10 @@ server scans up to 6 levels deep for directories containing `.kicad_pro` or
 
 ### Authentication and users
 
-`KICTARCE_AUTH=on` (or `1`/`true`/`yes`) requires login: the server refuses
-to start until an administrator exists (bootstrapped from
-`KICTARCE_ADMIN_PASSWORD`/`_HASH`, or created with the CLI). The Docker compose
+`KICTARCE_AUTH=on` (or `1`/`true`/`yes`) requires login. On a fresh server
+with no accounts yet, the web UI opens a first-time setup form that creates the
+first administrator account (or set `KICTARCE_ADMIN_PASSWORD`/`_HASH` to
+bootstrap it at startup, or create users with the CLI). The Docker compose
 files set `KICTARCE_AUTH=on`. With `KICTARCE_AUTH` unset or `auto` (typical
 local runs), login is required as soon as admin credentials are configured or
 the user database has users (an unreadable database also counts, so it fails

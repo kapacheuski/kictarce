@@ -272,6 +272,26 @@ class AuthStore:
             assert row is not None
             return self._row_to_user(row), True
 
+    def create_first_admin(self, username: str, password: str) -> dict[str, Any]:
+        """Create the initial administrator account during first-run setup."""
+        username = normalize_username(username)
+        if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+            raise AuthValidationError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
+        encoded = hash_password(password)
+        now = utc_iso()
+        with self._lock, self._db() as conn:
+            row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
+            if row is not None and int(row["c"]) > 0:
+                raise AuthConflictError("Initial setup has already been completed")
+            cur = conn.execute(
+                "INSERT INTO users (username, display_name, password_hash, role, disabled, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'admin', 0, ?, ?)",
+                (username, username, encoded, now, now),
+            )
+            created = self._get_user_row(conn, int(cur.lastrowid))
+            assert created is not None
+            return self._row_to_user(created)
+
     def create_user(
         self,
         username: str,

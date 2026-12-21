@@ -16,8 +16,11 @@
       const saved = (localStorage.getItem('kv-theme') as ThemeMode) || 'system';
       applyTheme(saved);
     } catch {}
+    if (auth.needsSetup && !username) username = 'admin';
     usernameEl?.focus();
   });
+
+  const setupMode = $derived(auth.needsSetup);
 
   function finishLogin() {
     const path = window.location.pathname;
@@ -38,7 +41,11 @@
     busy = true;
     error = '';
     try {
-      await auth.login(username.trim(), password);
+      if (auth.needsSetup) {
+        await auth.setup(username.trim(), password);
+      } else {
+        await auth.login(username.trim(), password);
+      }
       finishLogin();
     } catch (err) {
       error = (err as Error).message || 'Sign in failed';
@@ -61,8 +68,13 @@
     </div>
 
     <div class="login-heading">
-      <h2>Sign in</h2>
-      <p>This KicTarce server is protected. Use your account to continue.</p>
+      {#if setupMode}
+        <h2>First-time setup</h2>
+        <p>Create the administrator account for this KicTarce server.</p>
+      {:else}
+        <h2>Sign in</h2>
+        <p>This KicTarce server is protected. Use your account to continue.</p>
+      {/if}
     </div>
 
     <form class="login-form" onsubmit={submit}>
@@ -91,8 +103,8 @@
           bind:value={password}
           type={showPassword ? 'text' : 'password'}
           name="password"
-          autocomplete="current-password"
-          placeholder="password"
+          autocomplete={setupMode ? 'new-password' : 'current-password'}
+          placeholder={setupMode ? 'at least 8 characters' : 'password'}
           disabled={busy}
         />
         <button
@@ -116,7 +128,9 @@
 
       <button class="login-submit" type="submit" disabled={busy}>
         {#if busy}
-          <span class="spinner small"></span> Signing in…
+          <span class="spinner small"></span> {setupMode ? 'Creating…' : 'Signing in…'}
+        {:else if setupMode}
+          <Icon name="user" size={15} /> Create administrator
         {:else}
           <Icon name="login" size={15} /> Sign in
         {/if}

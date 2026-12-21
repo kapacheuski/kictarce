@@ -46,7 +46,7 @@ def test_unauthenticated_requests_are_rejected(tmp_path):
 
         me = client.get("/api/auth/me")
         assert me.status_code == 200
-        assert me.json() == {"authEnabled": True, "authenticated": False, "user": None}
+        assert me.json() == {"authEnabled": True, "authenticated": False, "user": None, "needsSetup": False}
 
         for path in (
             "/api/projects",

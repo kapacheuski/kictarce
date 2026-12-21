@@ -69,8 +69,10 @@ image includes `git` for Git imports.
    password from the account menu after first login. You can alternatively set
    `KICTARCE_ADMIN_PASSWORD_HASH` (generate with
    `python -m app.auth_cli hash-password`). Authentication is on unless
-   `KICTARCE_AUTH=off` is set explicitly; with auth on and no user the
-   container refuses to start. With `KICTARCE_AUTH=off`, admin and mutating
+   `KICTARCE_AUTH=off` is set explicitly; with auth on and no users yet the web
+   UI shows a first-time setup form to create the first administrator (or set
+   `KICTARCE_ADMIN_PASSWORD` to bootstrap it automatically). With
+   `KICTARCE_AUTH=off`, admin and mutating
    requests are refused for everything except direct loopback requests, so the
    GitHub dialog and imports do not work behind Traefik — keep auth on.
    `KICTARCE_TRUSTED_PROXIES` (default loopback + private ranges, which covers

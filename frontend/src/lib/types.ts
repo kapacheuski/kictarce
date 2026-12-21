@@ -718,4 +718,5 @@ export interface AuthMe {
   authEnabled: boolean;
   authenticated: boolean;
   user: AuthUser | null;
+  needsSetup?: boolean;
 }

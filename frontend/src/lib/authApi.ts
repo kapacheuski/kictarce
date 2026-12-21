@@ -43,6 +43,18 @@ export async function loginRequest(
   return parseResponse<{ ok: boolean; user: AuthUser }>(res, { isLogin: true });
 }
 
+export async function setupRequest(
+  username: string,
+  password: string,
+): Promise<{ ok: boolean; user: AuthUser }> {
+  const res = await fetch('/api/auth/setup', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  return parseResponse<{ ok: boolean; user: AuthUser }>(res, { isLogin: true });
+}
+
 export async function logoutRequest(): Promise<void> {
   const res = await fetch('/api/auth/logout', {
     method: 'POST',

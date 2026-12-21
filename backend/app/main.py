@@ -58,6 +58,7 @@ PUBLIC_API_PATHS = {
     "/api/auth/login",
     "/api/auth/me",
     "/api/auth/logout",
+    "/api/auth/setup",
 }
 PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -191,14 +192,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     logger.info("Administrator user '%s' already exists; leaving it unchanged", user["username"])
             if settings.auth_enabled:
                 if store.count_users(active_only=True) == 0:
-                    raise RuntimeError(
-                        "Authentication is enabled but no active users exist. Set KICTARCE_ADMIN_PASSWORD "
-                        "(or KICTARCE_ADMIN_PASSWORD_HASH), or create a user with "
-                        "`python -m app.auth_cli add-user <username> --role admin`. "
-                        "For a local single-user viewer set KICTARCE_AUTH=off explicitly "
-                        "(admin actions are then accepted only from localhost)."
-                    )
-                logger.info("Authentication enabled (SQLite store: %s)", store.db_path)
+                    if store.count_users() == 0:
+                        logger.warning(
+                            "Authentication is enabled but no users exist yet; open the web UI to create the first "
+                            "administrator account, or restart with KICTARCE_ADMIN_PASSWORD configured."
+                        )
+                    else:
+                        logger.warning(
+                            "Authentication is enabled but no active users exist; restore an account with "
+                            "`python -m app.auth_cli`."
+                        )
+                else:
+                    logger.info("Authentication enabled (SQLite store: %s)", store.db_path)
         if not settings.auth_enabled:
             logger.warning(
                 "Authentication is DISABLED (KICTARCE_AUTH=off, or auto with no users): projects are readable by anyone who can "
@@ -383,9 +388,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def auth_me(request: Request) -> dict[str, Any]:
         store = auth_store(request)
         if store is None or not store.enabled:
-            return {"authEnabled": False, "authenticated": False, "user": None}
+            return {"authEnabled": False, "authenticated": False, "user": None, "needsSetup": False}
         user = _current_user(request)
-        return {"authEnabled": True, "authenticated": user is not None, "user": user}
+        needs_setup = await asyncio.to_thread(store.count_users) == 0
+        return {
+            "authEnabled": True,
+            "authenticated": user is not None,
+            "user": user,
+            "needsSetup": needs_setup,
+        }
+
+    @app.post("/api/auth/setup")
+    async def auth_setup(request: Request):
+        store = auth_store(request)
+        if store is None or not store.enabled:
+            return error_response(400, "auth_disabled", "Authentication is not enabled on this server")
+        if await asyncio.to_thread(store.count_users) != 0:
+            return error_response(409, "setup_complete", "Initial setup has already been completed")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if not isinstance(payload, dict):
+            return error_response(400, "bad_request", "Expected a JSON object with username and password")
+        username = str(payload.get("username") or "").strip()
+        password = str(payload.get("password") or "")
+        if not username or not password:
+            return error_response(422, "validation_error", "Username and password are required")
+        try:
+            user = await asyncio.to_thread(store.create_first_admin, username, password)
+        except AuthValidationError as exc:
+            return error_response(422, "validation_error", str(exc))
+        except AuthConflictError as exc:
+            return error_response(409, "setup_complete", str(exc))
+        token = await asyncio.to_thread(store.create_session, user["id"])
+        response = JSONResponse({"ok": True, "user": user})
+        _set_session_cookie(response, token, request)
+        return response
 
     @app.post("/api/auth/login")
     async def auth_login(request: Request):
