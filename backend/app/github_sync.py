@@ -22,15 +22,20 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import urlparse, urlunparse
 
-from kicad.project import project_summary
-
 from .config import Settings, _normalize_private_key
 from .events import EventHub
+from .gitutil import git_command, git_env, last_line
 from .service import ProjectManager
 
 logger = logging.getLogger("kicad_viewer.github")
 
 GIT_TIMEOUT_SECONDS = 180
+# Upper bound for one repository sync (ls-remote + fetch + reset) so a hanging
+# remote cannot stall the poll loop for everyone else.
+SYNC_REPO_TIMEOUT_SECONDS = 600
+SYNC_CONCURRENCY = 4
+# Run `git gc --auto` after this many successful fetches of a repository.
+GC_EVERY_N_FETCHES = 20
 GITHUB_API_BASE = "https://api.github.com"
 
 
@@ -70,15 +75,19 @@ def github_full_name(url: str) -> str | None:
 
 
 def is_github_url(url: str) -> bool:
+    """True for GitHub repository URLs that may receive GitHub credentials (https only)."""
     value = (url or "").strip()
-    if value.startswith("git@github.com:") or value.startswith("ssh://git@github.com/"):
-        return True
     try:
         parsed = urlparse(value)
         host = (parsed.hostname or "").lower()
-        return parsed.scheme in ("https", "http") and (host == "github.com" or host.endswith(".github.com"))
+        return parsed.scheme == "https" and (host == "github.com" or host.endswith(".github.com"))
     except Exception:
         return False
+
+
+def is_github_ssh_url(url: str) -> bool:
+    value = (url or "").strip()
+    return value.startswith("git@github.com:") or value.startswith("ssh://git@github.com/")
 
 
 def clean_repo_url(url: str) -> str:
@@ -97,12 +106,7 @@ def clean_repo_url(url: str) -> str:
 
 
 def _git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-    if extra:
-        env.update(extra)
-    return env
+    return git_env(extra)
 
 
 def git_auth_env(token: str) -> dict[str, str]:
@@ -124,7 +128,7 @@ def _run_git(
 ) -> tuple[int, str, str]:
     try:
         result = subprocess.run(
-            ["git", *args],
+            git_command(args),
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,
@@ -164,7 +168,7 @@ def _ls_remote(url: str, branch: str, extra_env: dict[str, str] | None) -> str:
         extra_env=extra_env,
     )
     if code != 0:
-        raise RuntimeError(f"git ls-remote failed: {(err or out).strip().splitlines()[-1][:300]}")
+        raise RuntimeError(f"git ls-remote failed: {last_line(err or out)[:300]}")
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[1] == f"refs/heads/{branch}":
@@ -172,17 +176,33 @@ def _ls_remote(url: str, branch: str, extra_env: dict[str, str] | None) -> str:
     raise RuntimeError(f"Branch '{branch}' was not found in remote repository")
 
 
-def _fetch_and_reset(dest: Path, branch: str, extra_env: dict[str, str] | None) -> None:
+def _fetch(dest: Path, url: str, branch: str, extra_env: dict[str, str] | None) -> None:
+    # Fetch from the URL recorded in sync.db rather than the repository's own
+    # `remote.origin.url`, so on-disk config cannot redirect the transport.
     code, out, err = _run_git(
-        ["fetch", "--depth", "1", "--prune", "origin", branch],
+        ["fetch", "--depth", "1", "--no-recurse-submodules", "--", url, f"refs/heads/{branch}"],
         cwd=dest,
         extra_env=extra_env,
     )
     if code != 0:
-        raise RuntimeError(f"git fetch failed: {(err or out).strip().splitlines()[-1][:300]}")
-    code, out, err = _run_git(["reset", "--hard", "FETCH_HEAD"], cwd=dest)
+        raise RuntimeError(f"git fetch failed: {last_line(err or out)[:300]}")
+
+
+def _reset_to_fetch_head(dest: Path) -> None:
+    code, out, err = _run_git(["reset", "--hard", "--no-recurse-submodules", "FETCH_HEAD"], cwd=dest)
     if code != 0:
-        raise RuntimeError(f"git reset failed: {(err or out).strip().splitlines()[-1][:300]}")
+        raise RuntimeError(f"git reset failed: {last_line(err or out)[:300]}")
+
+
+def _fetch_and_reset(dest: Path, url: str, branch: str, extra_env: dict[str, str] | None) -> None:
+    _fetch(dest, url, branch, extra_env)
+    _reset_to_fetch_head(dest)
+
+
+def _gc_auto(dest: Path) -> None:
+    code, out, err = _run_git(["gc", "--auto", "--quiet"], cwd=dest, timeout=GIT_TIMEOUT_SECONDS)
+    if code != 0:
+        logger.info("git gc --auto failed in %s: %s", dest.name, last_line(err or out)[:200])
 
 
 def build_app_jwt(app_id: str, private_key_pem: str) -> str:
@@ -422,10 +442,12 @@ class GitHubSyncService:
         self.internal_dir = internal_dir
         self.manager = manager
         self.hub = hub
-        self._app_token: str | None = None
-        self._app_token_expires = 0.0
+        self._app_tokens: dict[str, tuple[str, float]] = {}
+        self._app_installs: list[tuple[str, str]] | None = None
+        self._app_installs_at = 0.0
         self._app_error: str | None = None
         self._app_lock = threading.Lock()
+        self._fetch_counts: dict[str, int] = {}
         self._folder_locks: dict[str, asyncio.Lock] = {}
         self._folder_locks_guard = asyncio.Lock()
 
@@ -435,8 +457,9 @@ class GitHubSyncService:
 
     def _reset_app_cache(self) -> None:
         with self._app_lock:
-            self._app_token = None
-            self._app_token_expires = 0.0
+            self._app_tokens = {}
+            self._app_installs = None
+            self._app_installs_at = 0.0
             self._app_error = None
 
     def _app_config(self) -> dict[str, Any]:
@@ -601,54 +624,93 @@ class GitHubSyncService:
         else:
             self.store.delete_setting("github_token")
 
-    def _get_app_token(self, force: bool = False) -> str:
-        now = time.time()
+    def _installations(self, jwt: str) -> list[tuple[str, str]]:
+        """(installation id, account login lower-case) pairs, cached for 10 minutes."""
+        if self._app_installs is not None and time.time() - self._app_installs_at < 600:
+            return self._app_installs
+        _, _, installs = _api_request("GET", "/app/installations?per_page=100", jwt)
+        if not isinstance(installs, list) or not installs:
+            raise RuntimeError("No GitHub App installations found for this app")
+        result: list[tuple[str, str]] = []
+        for item in installs:
+            if not isinstance(item, dict) or item.get("id") is None:
+                continue
+            account = item.get("account") if isinstance(item.get("account"), dict) else {}
+            result.append((str(item["id"]), str(account.get("login") or "").lower()))
+        if not result:
+            raise RuntimeError("Could not determine GitHub App installation id")
+        self._app_installs = result
+        self._app_installs_at = time.time()
+        return result
+
+    def _installation_ids(self, jwt: str, configured: str | None, owner: str | None) -> list[str]:
+        if configured:
+            return [configured]
+        installs = self._installations(jwt)
+        if owner:
+            owner_l = owner.lower()
+            matching = [iid for iid, login in installs if login == owner_l]
+            if matching:
+                return matching[:1]
+            if len(installs) > 1:
+                raise RuntimeError(f"The GitHub App is not installed on '{owner}'")
+        return [iid for iid, _ in installs]
+
+    def _installation_token(self, jwt: str, installation_id: str) -> str:
+        cached = self._app_tokens.get(installation_id)
+        if cached and time.time() < cached[1] - 60:
+            return cached[0]
+        _, _, data = _api_request(
+            "POST",
+            f"/app/installations/{installation_id}/access_tokens",
+            jwt,
+            body={},
+        )
+        token = str(data.get("token") or "") if isinstance(data, dict) else ""
+        if not token:
+            raise RuntimeError("GitHub App token response did not contain a token")
+        expires = time.time() + 3600
+        raw_exp = data.get("expires_at")
+        if isinstance(raw_exp, str):
+            try:
+                expires = datetime.fromisoformat(raw_exp.replace("Z", "+00:00")).timestamp()
+            except Exception:
+                pass
+        self._app_tokens[installation_id] = (token, expires)
+        return token
+
+    def _get_app_tokens(self, owner: str | None = None, *, force: bool = False) -> list[str]:
+        """Installation tokens: the one for ``owner`` if given, else one per installation."""
         with self._app_lock:
-            if not force and self._app_token and now < self._app_token_expires - 60:
-                return self._app_token
+            if force:
+                self._app_tokens = {}
+                self._app_installs = None
             cfg = self._app_config()
             app_id = cfg["app_id"]
             pem = cfg["private_key"]
             if not app_id or not pem:
                 raise RuntimeError("GitHub App credentials are not configured")
             try:
+                configured = cfg["installation_id"]
+                # Only mint a JWT when something is not cached.
+                if configured and configured in self._app_tokens and time.time() < self._app_tokens[configured][1] - 60:
+                    return [self._app_tokens[configured][0]]
                 jwt = build_app_jwt(app_id, pem)
-                installation_id = cfg["installation_id"]
-                if not installation_id:
-                    _, _, installs = _api_request("GET", "/app/installations", jwt)
-                    if not isinstance(installs, list) or not installs:
-                        raise RuntimeError("No GitHub App installations found for this app")
-                    installation_id = str(installs[0].get("id"))
-                    if not installation_id or installation_id == "None":
-                        raise RuntimeError("Could not determine GitHub App installation id")
-                _, _, data = _api_request(
-                    "POST",
-                    f"/app/installations/{installation_id}/access_tokens",
-                    jwt,
-                    body={},
-                )
-                token = str(data.get("token") or "")
-                if not token:
-                    raise RuntimeError("GitHub App token response did not contain a token")
-                expires = time.time() + 3600
-                raw_exp = data.get("expires_at")
-                if isinstance(raw_exp, str):
-                    try:
-                        expires = datetime.fromisoformat(raw_exp.replace("Z", "+00:00")).timestamp()
-                    except Exception:
-                        pass
-                self._app_token = token
-                self._app_token_expires = expires
+                ids = self._installation_ids(jwt, configured, owner)
+                tokens = [self._installation_token(jwt, iid) for iid in ids]
                 self._app_error = None
-                return token
+                return tokens
             except Exception as exc:
                 self._app_error = str(exc)
                 raise
 
-    def get_token_with_source(self) -> tuple[str | None, str]:
+    def _get_app_token(self, force: bool = False, owner: str | None = None) -> str:
+        return self._get_app_tokens(owner, force=force)[0]
+
+    def get_token_with_source(self, owner: str | None = None) -> tuple[str | None, str]:
         if self.app_configured():
             try:
-                return self._get_app_token(), "app"
+                return self._get_app_token(owner=owner), "app"
             except Exception as exc:
                 logger.warning("GitHub App token request failed: %s", exc)
                 # Fall through to manual/env token if available.
@@ -659,16 +721,19 @@ class GitHubSyncService:
             return self.settings.github_token, "env_token"
         return None, "none"
 
-    def get_token(self) -> str | None:
-        token, _ = self.get_token_with_source()
+    def get_token(self, owner: str | None = None) -> str | None:
+        token, _ = self.get_token_with_source(owner)
         return token
+
+    @staticmethod
+    def _owner_of(url: str) -> str | None:
+        full = github_full_name(url)
+        return full.split("/")[0] if full else None
 
     def git_env_for_url(self, url: str) -> dict[str, str] | None:
         if not is_github_url(url):
             return None
-        if "://" in url and urlparse(url).scheme not in ("http", "https"):
-            return None
-        token = self.get_token()
+        token = self.get_token(self._owner_of(url))
         if not token:
             return None
         return git_auth_env(token)
@@ -682,31 +747,40 @@ class GitHubSyncService:
             )
 
         items: list[dict[str, Any]] = []
+        if source == "app":
+            try:
+                app_tokens = self._get_app_tokens()
+            except Exception:
+                app_tokens = [token]
+            for app_token in app_tokens:
+                fetched = 0
+                page = 1
+                while page <= 10:
+                    _, _, data = _api_request(
+                        "GET",
+                        f"/installation/repositories?per_page=100&page={page}",
+                        app_token,
+                    )
+                    batch = data.get("repositories", []) if isinstance(data, dict) else []
+                    total = int(data.get("total_count", 0)) if isinstance(data, dict) else 0
+                    if not isinstance(batch, list):
+                        batch = []
+                    items.extend(x for x in batch if isinstance(x, dict))
+                    fetched += len(batch)
+                    if len(batch) < 100 or (total and fetched >= total):
+                        break
+                    page += 1
         page = 1
-        while page <= 10:
-            if source == "app":
-                _, _, data = _api_request(
-                    "GET",
-                    f"/installation/repositories?per_page=100&page={page}",
-                    token,
-                )
-                batch = data.get("repositories", []) if isinstance(data, dict) else []
-                total = int(data.get("total_count", 0)) if isinstance(data, dict) else 0
-                if not isinstance(batch, list):
-                    batch = []
-                items.extend(x for x in batch if isinstance(x, dict))
-                if len(batch) < 100 or (total and len(items) >= total):
-                    break
-            else:
-                _, _, data = _api_request(
-                    "GET",
-                    f"/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member",
-                    token,
-                )
-                batch = data if isinstance(data, list) else []
-                items.extend(x for x in batch if isinstance(x, dict))
-                if len(batch) < 100:
-                    break
+        while source != "app" and page <= 10:
+            _, _, data = _api_request(
+                "GET",
+                f"/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member",
+                token,
+            )
+            batch = data if isinstance(data, list) else []
+            items.extend(x for x in batch if isinstance(x, dict))
+            if len(batch) < 100:
+                break
             page += 1
 
         tracked_by_name: dict[str, str] = {}
@@ -813,6 +887,13 @@ class GitHubSyncService:
         return self.store.upsert_repo(folder, clean_repo_url(url), branch, commit)
 
     def discover_existing(self) -> None:
+        """Report git checkouts in the internal folder that are not tracked.
+
+        Only repositories cloned by KicTarce itself (recorded in sync.db) are
+        synchronized. A folder that merely contains ``.git`` (for example from
+        an uploaded archive or a manual copy) is never auto-registered and git
+        is never run inside it, because its ``.git/config`` is untrusted.
+        """
         if not self.internal_dir.exists():
             return
         try:
@@ -822,21 +903,12 @@ class GitHubSyncService:
         for child in dirs:
             if not child.is_dir() or child.name.startswith("."):
                 continue
-            if not (child / ".git").exists():
-                continue
-            if self.store.get_repo(child.name):
-                continue
-            code, out, _ = _run_git(["config", "--get", "remote.origin.url"], cwd=child)
-            if code != 0 or not out.strip():
-                continue
-            url = clean_repo_url(out.strip())
-            branch = _detect_branch(child)
-            try:
-                commit = _local_head(child)
-            except Exception:
-                commit = None
-            self.store.upsert_repo(child.name, url, branch, commit)
-            logger.info("Tracking existing git project '%s' (%s)", child.name, url)
+            if (child / ".git").exists() and self.store.get_repo(child.name) is None:
+                logger.warning(
+                    "Ignoring untracked git checkout '%s' in the internal projects folder; "
+                    "re-import it with Add project / GitHub to enable sync",
+                    child.name,
+                )
 
     def _repo_projects(self, folder: str) -> list[str]:
         try:
@@ -864,7 +936,7 @@ class GitHubSyncService:
             **repo,
             "projects": self._repo_projects(folder),
             "exists": exists,
-            "isGitHub": is_github_url(repo.get("url", "")),
+            "isGitHub": is_github_url(repo.get("url", "")) or is_github_ssh_url(repo.get("url", "")),
         }
 
     def list_repos(self) -> list[dict[str, Any]]:
@@ -892,7 +964,7 @@ class GitHubSyncService:
         token: str | None = None
         try:
             if is_github_url(url):
-                token = self.get_token()
+                token = self.get_token(self._owner_of(url))
             extra_env = git_auth_env(token) if token else None
             remote_sha = _ls_remote(url, branch, extra_env)
             local_sha = _local_head(dest)
@@ -911,8 +983,19 @@ class GitHubSyncService:
                     "branch": branch,
                     "error": None,
                 }
-            _fetch_and_reset(dest, branch, extra_env)
+            _fetch(dest, url, branch, extra_env)
+            # Block parsing of this repository's projects while git rewrites
+            # the working tree, then drop their cached entries.
+            pids = self._repo_projects(folder)
+            with self.manager.exclusive(pids):
+                _reset_to_fetch_head(dest)
+                for pid in pids:
+                    self.manager.invalidate(pid)
             new_head = _local_head(dest)
+            count = self._fetch_counts.get(folder, 0) + 1
+            self._fetch_counts[folder] = count
+            if count % GC_EVERY_N_FETCHES == 0:
+                _gc_auto(dest)
             self.store.update_repo(
                 folder,
                 branch=branch,
@@ -954,24 +1037,19 @@ class GitHubSyncService:
 
     async def _publish_result(self, folder: str, result: dict[str, Any]) -> None:
         if result.get("changed"):
-            self.manager.rescan()
-            for pid in self._repo_projects(folder):
-                try:
-                    self.manager.invalidate(pid)
-                    entry = self.manager.get_entry(pid)
-                    await self.hub.publish(
-                        "project.changed",
-                        {
-                            "projectId": pid,
-                            "revision": entry.project.revision,
-                            "changedFiles": [],
-                            "updatedAt": now_iso(),
-                            "summary": project_summary(entry.project),
-                        },
-                    )
-                except Exception as exc:
-                    logger.exception("Failed publishing sync update for %s: %s", pid, exc)
-                    await self.hub.publish("parse.error", {"projectId": pid, "message": str(exc)})
+            # Invalidate only; projects are re-parsed lazily when a client asks.
+            pids = await asyncio.to_thread(self._invalidate_repo, folder)
+            for pid in pids:
+                await self.hub.publish(
+                    "project.changed",
+                    {
+                        "projectId": pid,
+                        "revision": None,
+                        "commit": result.get("commit"),
+                        "changedFiles": [],
+                        "updatedAt": now_iso(),
+                    },
+                )
         if result.get("changed") or result.get("error"):
             await self.hub.publish(
                 "github.sync",
@@ -984,13 +1062,34 @@ class GitHubSyncService:
                 },
             )
 
+    def _invalidate_repo(self, folder: str) -> list[str]:
+        self.manager.rescan()
+        pids = self._repo_projects(folder)
+        for pid in pids:
+            self.manager.invalidate(pid)
+        return pids
+
     async def sync_repo(self, folder: str, *, force: bool = False) -> dict[str, Any]:
         repo = self.store.get_repo(folder)
         if repo is None:
             raise KeyError(folder)
         lock = await self._folder_lock(folder)
         async with lock:
-            result = await asyncio.to_thread(self._sync_blocking, repo)
+            try:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(self._sync_blocking, repo), timeout=SYNC_REPO_TIMEOUT_SECONDS
+                )
+            except asyncio.TimeoutError:
+                # The worker thread keeps running until git's own timeout fires;
+                # we just stop waiting so other repositories are not blocked.
+                message = f"Sync timed out after {SYNC_REPO_TIMEOUT_SECONDS}s"
+                self.store.update_repo(folder, last_checked=now_iso(), last_error=message)
+                result = {
+                    "changed": False,
+                    "commit": repo.get("lastCommit"),
+                    "previousCommit": repo.get("lastCommit"),
+                    "error": message,
+                }
             await self._publish_result(folder, result)
             updated = self.store.get_repo(folder)
             assert updated is not None
@@ -1004,16 +1103,20 @@ class GitHubSyncService:
             }
 
     async def sync_all(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
-        results: list[dict[str, Any]] = []
-        for repo in self.store.list_repos():
-            if not include_disabled and not repo.get("autoSync"):
-                continue
-            try:
-                results.append(await self.sync_repo(repo["folder"]))
-            except Exception as exc:
-                logger.exception("GitHub sync failed for %s", repo["folder"])
-                results.append({"ok": False, "folder": repo["folder"], "error": str(exc), "changed": False})
-        return results
+        repos = [
+            r for r in self.store.list_repos() if include_disabled or r.get("autoSync")
+        ]
+        semaphore = asyncio.Semaphore(SYNC_CONCURRENCY)
+
+        async def one(repo: dict[str, Any]) -> dict[str, Any]:
+            async with semaphore:
+                try:
+                    return await self.sync_repo(repo["folder"])
+                except Exception as exc:
+                    logger.exception("GitHub sync failed for %s", repo["folder"])
+                    return {"ok": False, "folder": repo["folder"], "error": str(exc), "changed": False}
+
+        return list(await asyncio.gather(*(one(r) for r in repos)))
 
     async def poll_loop(self, stop_event: asyncio.Event) -> None:
         interval = self.settings.github_poll_interval

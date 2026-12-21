@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from kicad.project import project_summary
 
 from .service import ProjectManager
 
@@ -82,6 +84,53 @@ def _project_for_path(manager: ProjectManager, path: Path) -> str | None:
     return None
 
 
+def _process_changes(manager: ProjectManager, changed: list[Path]) -> list[tuple[str, dict[str, Any]]]:
+    affected: set[str] = set()
+    for path in changed:
+        ids = manager.invalidate_path(path)
+        if ids:
+            affected.update(ids)
+        else:
+            pid = _project_for_path(manager, path)
+            if pid:
+                affected.add(pid)
+    if not affected:
+        manager.rescan()
+        for path in changed:
+            pid = _project_for_path(manager, path)
+            if pid:
+                affected.add(pid)
+    events: list[tuple[str, dict[str, Any]]] = []
+    for pid in sorted(affected):
+        try:
+            # Re-loads the project structure (schematics only); scenes and the
+            # PCB are rebuilt lazily when a client asks for them.
+            entry = manager.get_entry(pid)
+            project = entry.project
+            rel_files = []
+            for path in changed:
+                try:
+                    rel_files.append(path.resolve().relative_to(entry.directory).as_posix())
+                except ValueError:
+                    pass
+            events.append(
+                (
+                    "project.changed",
+                    {
+                        "projectId": pid,
+                        "revision": project.revision,
+                        "changedFiles": sorted(set(rel_files)),
+                        "updatedAt": datetime.now(timezone.utc).isoformat(),
+                        "summary": project_summary(project),
+                    },
+                )
+            )
+        except Exception as exc:
+            logger.exception("Failed handling change for %s: %s", pid, exc)
+            events.append(("parse.error", {"projectId": pid, "message": str(exc)}))
+    return events
+
+
 async def watch_projects(manager: ProjectManager, hub: EventHub, stop_event: asyncio.Event) -> None:
     if awatch is None:
         logger.warning("watchfiles is not installed; realtime updates disabled")
@@ -102,49 +151,10 @@ async def watch_projects(manager: ProjectManager, hub: EventHub, stop_event: asy
             changed = [Path(p) for _change, p in changes if _should_watch(Path(p))]
             if not changed:
                 continue
-            affected: set[str] = set()
-            for path in changed:
-                ids = manager.invalidate_path(path)
-                if ids:
-                    affected.update(ids)
-                else:
-                    pid = _project_for_path(manager, path)
-                    if pid:
-                        affected.add(pid)
-            if not affected:
-                manager.rescan()
-                for path in changed:
-                    pid = _project_for_path(manager, path)
-                    if pid:
-                        affected.add(pid)
-            for pid in sorted(affected):
-                try:
-                    entry = manager.get_entry(pid)
-                    project = entry.project
-                    rel_files = []
-                    for path in changed:
-                        try:
-                            rel_files.append(path.resolve().relative_to(entry.directory).as_posix())
-                        except ValueError:
-                            pass
-                    rel_files = sorted(set(rel_files))
-                    await hub.publish(
-                        "project.changed",
-                        {
-                            "projectId": pid,
-                            "revision": project.revision,
-                            "changedFiles": rel_files,
-                            "updatedAt": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
-                            "summary": __import__("kicad.project", fromlist=["project_summary"]).project_summary(project),
-                        },
-                    )
-                    # Prebuild PCB scene in the background? Keep response fast for
-                    # the client; scene fetch will build/cache on demand.
-                except Exception as exc:
-                    logger.exception("Failed handling change for %s: %s", pid, exc)
-                    await hub.publish(
-                        "parse.error",
-                        {"projectId": pid, "message": str(exc)},
-                    )
+            # Invalidation, rescans and re-parsing touch the filesystem and can
+            # take seconds on big projects: keep them off the event loop.
+            events = await asyncio.to_thread(_process_changes, manager, changed)
+            for event, data in events:
+                await hub.publish(event, data)
     except Exception as exc:  # pragma: no cover
         logger.exception("Watcher stopped: %s", exc)

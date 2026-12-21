@@ -15,6 +15,13 @@ REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "fixtures" / "minimal"
 
 
+@pytest.fixture(autouse=True)
+def _allow_file_git_remotes(monkeypatch):
+    # Local bare repositories are cloned via file:// in tests; production only
+    # allows https/ssh unless KICTARCE_GIT_ALLOW_FILE=1.
+    monkeypatch.setenv("KICTARCE_GIT_ALLOW_FILE", "1")
+
+
 def git(*args: str, cwd: Path | None = None) -> str:
     result = subprocess.run(
         ["git", *args],
@@ -53,7 +60,8 @@ def make_client(tmp_path: Path) -> TestClient:
             github_poll_interval=0,
         )
     )
-    return TestClient(app)
+    # Auth is disabled in these tests: admin routes are only allowed from loopback.
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 def test_git_import_is_tracked_and_sync_pulls_new_commit(tmp_path):
@@ -151,7 +159,8 @@ def test_github_connection_status_and_toggle(tmp_path):
         assert "credentials" in bad_url.json()["error"]["message"].lower()
 
 
-def test_existing_git_import_is_discovered(tmp_path):
+def test_untracked_git_checkout_is_not_auto_registered(tmp_path):
+    """Only repositories recorded in sync.db are synced (security: S1)."""
     if not shutil.which("git"):
         pytest.skip("git not installed")
     work, bare = make_repo(tmp_path)
@@ -161,13 +170,11 @@ def test_existing_git_import_is_discovered(tmp_path):
             "/api/projects/import/git",
             json={"url": bare.as_uri(), "folder": "demo"},
         ).status_code == 200
-    # A fresh sync DB should rediscover the already-cloned repository.
+    # Without its sync.db record the checkout is untrusted and never tracked.
     (tmp_path / "sync.db").unlink()
     with make_client(tmp_path) as client:
         status = client.get("/api/github/status").json()
-        assert [r["folder"] for r in status["repos"]] == ["demo"]
-        assert status["repos"][0]["branch"] == "main"
-        assert status["repos"][0]["lastCommit"]
+        assert status["repos"] == []
     assert (internal / "demo" / ".git").is_dir()
 
 

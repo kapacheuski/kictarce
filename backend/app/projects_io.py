@@ -12,12 +12,17 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
+from .gitutil import allowed_schemes, git_command, git_env, last_line
 from .service import MAX_SCAN_DEPTH, SKIP_DIRS, ProjectManager
 
 MAX_ZIP_FILES = 20_000
 MAX_ZIP_UNCOMPRESSED_BYTES = 1_000_000_000
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 180
+# Archive members whose path contains one of these components are dropped on
+# import: a ZIP must never be able to plant git metadata (``.git/config`` with
+# ``core.fsmonitor`` etc.) that the server could later execute.
+ZIP_STRIPPED_COMPONENTS = {".git", ".gitmodules"}
 
 
 class ImportConflictError(Exception):
@@ -45,23 +50,28 @@ def validate_git_url(url: str) -> str:
         raise ImportValidationError("Repository URL is required")
     if len(url) > 2000 or any(ch.isspace() for ch in url) or url.startswith("-"):
         raise ImportValidationError("Invalid repository URL")
+    schemes = allowed_schemes()
     if "://" in url:
         parsed = urlparse(url)
-        if parsed.scheme not in ("https", "http", "ssh", "git", "file"):
-            raise ImportValidationError("Unsupported repository URL scheme")
+        if parsed.scheme not in schemes:
+            raise ImportValidationError(
+                "Unsupported repository URL scheme (use https:// or ssh://)"
+            )
         if parsed.scheme != "file" and not parsed.netloc:
             raise ImportValidationError("Repository URL is missing a host")
         if parsed.scheme == "file" and not parsed.path:
             raise ImportValidationError("Local repository URL is missing a path")
-        if parsed.username or parsed.password:
+        if parsed.username and parsed.scheme != "ssh" or parsed.password:
             raise ImportValidationError(
                 "Do not embed credentials in the repository URL; configure a GitHub token or GitHub App instead"
             )
         return url
+    if "::" in url:
+        raise ImportValidationError("Unsupported repository URL")
     # SCP-style SSH URL: git@github.com:user/repo.git
-    if re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:.+$", url):
+    if re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^:].*$", url):
         return url
-    raise ImportValidationError("Use an https://, ssh://, git@host:path or file:// repository URL")
+    raise ImportValidationError("Use an https://, ssh:// or git@host:path repository URL")
 
 
 def validate_git_branch(branch: str | None) -> str | None:
@@ -149,15 +159,11 @@ def import_git_project(
         raise ImportConflictError(f"A folder named '{folder_name}' already exists in the internal projects folder")
 
     tmp = internal_dir / f".kicad-import-git-{uuid.uuid4().hex[:10]}"
-    cmd = ["git", "clone", "--depth", "1", "--single-branch"]
+    cmd = git_command(["clone", "--depth", "1", "--single-branch", "--no-recurse-submodules"])
     if branch:
         cmd.extend(["--branch", branch])
-    cmd.extend([url, str(tmp)])
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
-    if extra_env:
-        env.update(extra_env)
+    cmd.extend(["--", url, str(tmp)])
+    env = git_env(extra_env)
     try:
         try:
             result = subprocess.run(
@@ -173,8 +179,7 @@ def import_git_project(
         except subprocess.TimeoutExpired as exc:
             raise ImportValidationError("Git clone timed out") from exc
         if result.returncode != 0:
-            lines = [line.strip() for line in (result.stderr or result.stdout or "").splitlines() if line.strip()]
-            detail = _redact_url(lines[-1] if lines else "unknown git error")
+            detail = _redact_url(last_line(result.stderr or result.stdout or ""))
             raise ImportValidationError(f"Git clone failed: {detail[:300]}")
         if not tmp.is_dir():
             raise ImportValidationError("Git clone did not create a project directory")
@@ -226,6 +231,9 @@ def import_uploaded_zip(
                 if not parts or any(part == ".." for part in parts):
                     raise ImportValidationError("ZIP archive contains an unsafe path")
                 if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
+                    continue
+                if any(part.lower() in ZIP_STRIPPED_COMPONENTS for part in parts):
+                    # Never extract git metadata from uploads (see ZIP_STRIPPED_COMPONENTS).
                     continue
                 mode = (info.external_attr >> 16) & 0o170000
                 if mode == stat.S_IFLNK:

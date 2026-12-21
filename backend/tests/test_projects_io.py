@@ -4,6 +4,8 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -11,6 +13,13 @@ from app.main import create_app
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "fixtures" / "minimal"
+
+
+@pytest.fixture(autouse=True)
+def _allow_file_git_remotes(monkeypatch):
+    # Local bare repositories are cloned via file:// in tests; production only
+    # allows https/ssh unless KICTARCE_GIT_ALLOW_FILE=1.
+    monkeypatch.setenv("KICTARCE_GIT_ALLOW_FILE", "1")
 
 
 def _minimal_zip(folder: str = "Demo") -> bytes:
@@ -34,7 +43,8 @@ def _make_client(tmp_path: Path) -> TestClient:
             internal_dir=internal,
         )
     )
-    return TestClient(app)
+    # Auth is disabled in these tests: admin routes are only allowed from loopback.
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 def test_zip_upload_imports_into_internal_folder(tmp_path):

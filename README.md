@@ -66,8 +66,10 @@ property details.
 # One-time setup
 make bootstrap
 
-# Build frontend and serve on port 8091 with projects from the workspace
-make serve VIEWER_ROOTS=/path/to/projects PORT=8091
+# Build frontend and serve on port 8091 with projects from the workspace.
+# Either configure an admin (see "Authentication and users") or explicitly
+# run without login for a local single-user viewer:
+KICTARCE_AUTH=off make serve VIEWER_ROOTS=/path/to/projects PORT=8091 HOST=127.0.0.1
 ```
 
 Or manually:
@@ -76,8 +78,8 @@ Or manually:
 python3 -m venv .venv
 .venv/bin/pip install -r backend/requirements-dev.txt
 cd frontend && npm install && npm run build && cd ..
-VIEWER_ROOTS=/path/to/projects \
-  .venv/bin/uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8091
+KICTARCE_AUTH=off VIEWER_ROOTS=/path/to/projects \
+  .venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8091
 ```
 
 Open <http://127.0.0.1:8091/> (or the machine's Tailscale/VPN address on the
@@ -87,15 +89,46 @@ server scans up to 6 levels deep for directories containing `.kicad_pro` or
 
 ### Authentication and users
 
-Authentication is enabled automatically when admin credentials are configured
-or when the SQLite user database already has users. To require login for a new
-deployment, configure an initial administrator:
+Authentication is **on by default**. `KICTARCE_AUTH` unset, `auto`, `1`/`on`
+all mean "login required": the server refuses to start until an administrator
+exists (bootstrapped from `KICTARCE_ADMIN_PASSWORD`/`_HASH`, or created with the
+CLI). Configure an initial administrator:
 
 ```bash
-export KICTARCE_AUTH=1
 export KICTARCE_ADMIN_USERNAME=admin
 export KICTARCE_ADMIN_PASSWORD='choose-a-strong-password'
 ```
+
+**Open mode** (no login) is used only when `KICTARCE_AUTH=off` (or `0`,
+`false`, `no`) is set explicitly. In open mode:
+
+- read-only viewing (projects, scenes, BOM, nets, library explorer) is
+  available to anyone who can reach the server;
+- administrative endpoints (GitHub connection/token/App key, repository sync,
+  Git/ZIP import, import info) and **every mutating request** (`POST`, `PATCH`,
+  `DELETE` under `/api/`, except login/logout) are accepted **only from
+  localhost**: the TCP peer must be a loopback address and the request must not
+  carry `X-Forwarded-For`, `Forwarded` or `X-Real-IP` (i.e. it did not come
+  through a reverse proxy). Everything else gets `403 auth_disabled_remote`.
+- Behind Docker port mapping the peer is the Docker gateway, not loopback, so
+  administration in a container always needs authentication enabled.
+
+Cross-origin `POST`/`PATCH`/`DELETE` requests (an `Origin` header that does not
+match the `Host`) are rejected with `403 bad_origin` in both modes.
+
+If the user database cannot be read (corrupt/locked), the server fails closed
+(never falls back to open mode).
+
+**Login throttling:** attempts are counted before the password is checked
+(parallel guesses count too): 5 attempts per (client IP, username) and 20 per
+client IP within 5 minutes, then a 60 s lockout (`429`, `Retry-After`). There is
+no global per-username lockout, so one address cannot lock the admin out for
+everyone. The client IP comes from `X-Forwarded-For` only when the direct peer
+is a trusted proxy listed in `KICTARCE_TRUSTED_PROXIES` (comma-separated CIDRs;
+default loopback + private ranges `10/8, 172.16/12, 192.168/16, fc00::/7`, which
+covers Docker/Traefik networks). If clients reach KicTarce directly from a
+private LAN without a proxy, narrow it (e.g. `KICTARCE_TRUSTED_PROXIES=127.0.0.1`)
+or set it empty so LAN clients cannot spoof `X-Forwarded-For`.
 
 The admin user is created in `<internal projects dir>/../auth.db` (in Docker:
 `/data/auth.db`, persisted in the `kictarce-data` volume). The password is
@@ -285,8 +318,47 @@ KICTARCE_GITHUB_TOKEN=github_pat_...
 - **GitHub App token errors** (“No installations found”, “A JSON web token could
   not be decoded”): verify the numeric App ID, that the app is installed, and
   that the uploaded `.pem` belongs to the same app.
-- The legacy **Add project → Git repository** dialog still works and tracked Git
-  imports (including ones cloned before this feature) are discovered on startup.
+- The legacy **Add project → Git repository** dialog still works; its clones are
+  tracked as well.
+- **Only repositories cloned by KicTarce and recorded in `/data/sync.db` are
+  synced.** A folder in `/data/projects` that merely contains `.git` (manual
+  copy, or a checkout cloned before tracking existed) is never auto-registered
+  and git is never run in it (its `.git/config` is untrusted); remove it and
+  re-add the repository from the GitHub dialog to track it.
+- ZIP uploads never extract `.git/` directories or `.gitmodules`.
+- Repository URLs must use `https://`, `ssh://` or `git@host:path`. `http://`,
+  `git://`, `file://` and `ext::` transports are refused (`file://` can be
+  allowed for local experiments/tests with `KICTARCE_GIT_ALLOW_FILE=1`).
+  GitHub credentials are only sent to `https://github.com` URLs.
+- Every git command runs with repository hooks, `core.fsmonitor` and credential
+  helpers disabled, without system git config, and with a minimal environment
+  (server secrets such as `KICTARCE_GITHUB_TOKEN` are not passed to git).
+- Tracked repositories are checked with at most 4 in parallel and a 10-minute
+  per-repository limit, so one hanging remote does not block the others.
+  `git gc --auto` runs every 20 fetches. While git rewrites a checkout, parsing
+  of its projects waits; caches are invalidated afterwards and projects are
+  re-parsed lazily when a viewer requests them.
+- With a GitHub App and no installation id configured, the installation whose
+  account matches the repository owner is used (the repository list covers all
+  installations).
+
+### Caching and API notes
+
+- Parsed projects are kept in an LRU cache of `KICTARCE_CACHE_PROJECTS`
+  projects (default `8`). An entry is reused while the size/mtime of every file
+  it was built from (all schematic sheets, board, `.kicad_pro`, library tables)
+  is unchanged. The PCB scene is cached by the board file, so editing a
+  schematic does not rebuild the board.
+- Scene, link-map, BOM, nets and stackup responses are served from cached,
+  pre-compressed JSON with an `ETag` and `Cache-Control: private, no-cache`;
+  browsers revalidate with `If-None-Match` and get `304 Not Modified` when
+  nothing changed.
+- Parsing runs in worker threads, so `/api/health` and other projects stay
+  responsive while a large board is being built.
+- Project ids may contain `/`. `GET /api/projects/<id>/<resource>` resolves
+  the id against the known projects first, so ids ending in `bom`, `nets`,
+  `files`, `stackup`, `link-map` or `scenes` work. The always-unambiguous form
+  is `GET /api/projects/<id>/-/<resource>` (e.g. `/api/projects/hw/bom/-/scenes/pcb`).
 
 ### Development
 
@@ -474,8 +546,9 @@ Edit `deploy/.env`:
 # Host directory with KiCad projects (read-only mount at /projects)
 VIEWER_PROJECTS_DIR=/srv/kictarce-projects
 
-# Host port for http://SERVER_IP:8091/
+# Host port for http://SERVER_IP:8091/ (KICTARCE_BIND defaults to 127.0.0.1)
 KICTARCE_PORT=8091
+KICTARCE_BIND=0.0.0.0
 
 # Live filesystem updates
 VIEWER_WATCH=1
@@ -513,9 +586,11 @@ docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
 Open `http://SERVER_IP:8091/` and sign in with
 `KICTARCE_ADMIN_USERNAME` / `KICTARCE_ADMIN_PASSWORD`.
 
-The stack publishes `KICTARCE_PORT` (default `8091`) on the host and maps it to
-container port `8000`. If `8091` is taken, change `KICTARCE_PORT` in
-`deploy/.env` and restart.
+The stack publishes `KICTARCE_PORT` (default `8091`) on the host address
+`KICTARCE_BIND` and maps it to container port `8000`. `KICTARCE_BIND` defaults
+to `127.0.0.1` (local only); set `KICTARCE_BIND=0.0.0.0` in `deploy/.env` to
+reach it from other machines (keep authentication enabled). If `8091` is taken,
+change `KICTARCE_PORT` and restart.
 
 ### 3. Configure GitHub authorization
 

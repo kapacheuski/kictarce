@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 import shutil
@@ -38,7 +39,7 @@ from .projects_io import (
     import_git_project,
     import_uploaded_zip,
 )
-from .service import ProjectManager
+from .service import EncodedPayload, ProjectManager
 from kicad.library import (
     get_footprint_preview,
     get_symbol_preview,
@@ -59,6 +60,85 @@ PUBLIC_API_PATHS = {
     "/api/auth/logout",
 }
 PROTECTED_DOC_PATHS = {"/docs", "/redoc", "/openapi.json"}
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+# Mutating paths that stay usable when authentication is disabled and the
+# request is not local (they do not change server state meaningfully).
+OPEN_MUTATING_PATHS = {"/api/auth/login", "/api/auth/logout"}
+FORWARDING_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip")
+LOGIN_LIMIT_PER_IP_USER = 5
+LOGIN_LIMIT_PER_IP = 20
+
+# Sub-resources of /api/projects/{project_id}/... (project ids may contain "/").
+PROJECT_SUBRESOURCES = ("files", "link-map", "bom", "stackup", "nets", "scenes")
+
+
+def _parse_networks(values: list[str]) -> list[ipaddress._BaseNetwork]:
+    nets: list[ipaddress._BaseNetwork] = []
+    for value in values:
+        try:
+            nets.append(ipaddress.ip_network(value, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid KICTARCE_TRUSTED_PROXIES entry: %s", value)
+    return nets
+
+
+def _parse_ip(value: str | None) -> ipaddress._BaseAddress | None:
+    if not value:
+        return None
+    value = value.strip().strip('"')
+    if value.startswith("[") and "]" in value:
+        value = value[1 : value.index("]")]
+    elif value.count(":") == 1 and "." in value:
+        value = value.split(":", 1)[0]  # IPv4 with port
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
+
+
+def _in_networks(ip: ipaddress._BaseAddress | None, nets: list[ipaddress._BaseNetwork]) -> bool:
+    if ip is None:
+        return False
+    if getattr(ip, "ipv4_mapped", None) is not None:
+        ip = ip.ipv4_mapped  # type: ignore[assignment]
+    return any(ip.version == n.version and ip in n for n in nets)
+
+
+def client_ip(request: Request, trusted: list[ipaddress._BaseNetwork]) -> str:
+    """Client address for throttling.
+
+    X-Forwarded-For is only honoured when the immediate peer is a trusted
+    proxy; the right-most address that is not itself a trusted proxy wins.
+    """
+    peer_raw = request.client.host if request.client else ""
+    peer = _parse_ip(peer_raw)
+    if peer is None or not _in_networks(peer, trusted):
+        return str(peer) if peer is not None else (peer_raw or "unknown")
+    forwarded = request.headers.get("x-forwarded-for", "")
+    hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+    for hop in reversed(hops):
+        ip = _parse_ip(hop)
+        if ip is None:
+            break
+        if not _in_networks(ip, trusted):
+            return str(ip)
+    if hops:
+        first = _parse_ip(hops[0])
+        if first is not None:
+            return str(first)
+    return str(peer)
+
+
+def is_local_request(request: Request) -> bool:
+    """True only for direct (non-proxied) requests from a loopback address."""
+    peer = _parse_ip(request.client.host if request.client else None)
+    if peer is None:
+        return False
+    if getattr(peer, "ipv4_mapped", None) is not None:
+        peer = peer.ipv4_mapped  # type: ignore[assignment]
+    if not peer.is_loopback:
+        return False
+    return not any(request.headers.get(h) for h in FORWARDING_HEADERS)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -79,7 +159,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.manager = manager
         app.state.hub = hub
         app.state.settings = settings
-        app.state.login_throttle = LoginThrottle()
+        app.state.login_throttle = LoginThrottle(max_attempts=LOGIN_LIMIT_PER_IP_USER)
+        app.state.trusted_proxies = _parse_networks(list(settings.trusted_proxies))
 
         store: AuthStore | None = None
         needs_auth_store = (
@@ -113,9 +194,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise RuntimeError(
                         "Authentication is enabled but no active users exist. Set KICTARCE_ADMIN_PASSWORD "
                         "(or KICTARCE_ADMIN_PASSWORD_HASH), or create a user with "
-                        "`python -m app.auth_cli add-user <username> --role admin`."
+                        "`python -m app.auth_cli add-user <username> --role admin`. "
+                        "For a local single-user viewer set KICTARCE_AUTH=off explicitly "
+                        "(admin actions are then accepted only from localhost)."
                     )
                 logger.info("Authentication enabled (SQLite store: %s)", store.db_path)
+        if not settings.auth_enabled:
+            logger.warning(
+                "Authentication is DISABLED (KICTARCE_AUTH=off): projects are readable by anyone who can "
+                "reach this server; admin and mutating requests are accepted only from localhost."
+            )
         app.state.auth = store
 
         sync_service: GitHubSyncService | None = None
@@ -150,7 +238,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         pass
 
     app = FastAPI(title="KicTarce", version=VERSION, lifespan=lifespan)
-    app.add_middleware(GZipMiddleware, minimum_size=800)
+    # Big project payloads are pre-compressed and cached (Content-Encoding set),
+    # which GZipMiddleware passes through untouched.
+    app.add_middleware(GZipMiddleware, minimum_size=800, compresslevel=6)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -202,11 +292,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def _current_user(request: Request) -> dict[str, Any] | None:
         return getattr(request.state, "user", None)
 
+    def _auth_disabled_remote() -> JSONResponse:
+        return error_response(
+            403,
+            "auth_disabled_remote",
+            "Authentication is disabled on this server; administrative and mutating requests are "
+            "only accepted from localhost. Enable authentication (KICTARCE_AUTH=on with "
+            "KICTARCE_ADMIN_PASSWORD) to administer it remotely.",
+        )
+
     def _require_admin(request: Request, *, allow_when_disabled: bool = False) -> JSONResponse | None:
+        """Admin guard.
+
+        With authentication enabled an admin session is required. With
+        authentication disabled (explicit KICTARCE_AUTH=off) the request is
+        allowed only when ``allow_when_disabled`` and it comes directly from a
+        loopback address (not through a proxy).
+        """
         store = auth_store(request)
         if store is None or not store.enabled:
             if allow_when_disabled:
-                return None
+                return None if is_local_request(request) else _auth_disabled_remote()
             return error_response(400, "auth_disabled", "Authentication is not enabled")
         user = _current_user(request)
         if user is None:
@@ -218,11 +324,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
         store = auth_store(request)
-        if store is None or not store.enabled:
-            return await call_next(request)
-
         path = request.url.path
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
+        if request.method not in SAFE_METHODS:
+            # CSRF protection applies with and without authentication.
             origin = request.headers.get("origin")
             if origin:
                 host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "")
@@ -234,8 +338,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if not origin_host or origin_host != host:
                     return error_response(403, "bad_origin", "Cross-origin request rejected")
 
+        if store is None or not store.enabled:
+            if (
+                request.method not in SAFE_METHODS
+                and path.startswith("/api/")
+                and path not in OPEN_MUTATING_PATHS
+                and not is_local_request(request)
+            ):
+                return _auth_disabled_remote()
+            return await call_next(request)
+
         token = request.cookies.get(COOKIE_NAME)
-        user = store.get_user_by_session(token) if token else None
+        user = await asyncio.to_thread(store.get_user_by_session, token) if token else None
         if user is not None:
             request.state.user = user
             request.state.session_token = token
@@ -251,6 +365,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/health")
     async def health(request: Request) -> dict[str, Any]:
+        # Must stay cheap and never block: no filesystem access, no parsing.
         mgr = manager(request)
         store = auth_store(request)
         if store is not None and store.enabled and _current_user(request) is None:
@@ -258,7 +373,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "status": "ok",
             "version": VERSION,
-            "projects": len(mgr._project_index()),
+            "projects": mgr.indexed_project_count(),
             "roots": [str(r) for r in mgr.roots],
             "authEnabled": bool(store is not None and store.enabled),
         }
@@ -269,8 +384,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store = auth_store(request)
         if store is None or not store.enabled:
             return {"authEnabled": False, "authenticated": False, "user": None}
-        token = request.cookies.get(COOKIE_NAME)
-        user = store.get_user_by_session(token) if token else None
+        user = _current_user(request)
         return {"authEnabled": True, "authenticated": user is not None, "user": user}
 
     @app.post("/api/auth/login")
@@ -288,10 +402,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         password = str(payload.get("password") or "")
         if not username or not password:
             return error_response(401, "invalid_credentials", "Invalid username or password")
-        client_host = request.client.host if request.client else "unknown"
+        ip = client_ip(request, request.app.state.trusted_proxies)
         throttle: LoginThrottle = request.app.state.login_throttle
-        throttle_key = f"{client_host}:{username.lower()}"
-        retry_after = throttle.retry_after(throttle_key)
+        pair_key = f"ip-user:{ip}:{username.lower()[:128]}"
+        ip_key = f"ip:{ip}"
+        # The attempt is recorded before the password is checked, so parallel
+        # guesses count against the limits too.
+        retry_after = throttle.try_acquire({pair_key: LOGIN_LIMIT_PER_IP_USER, ip_key: LOGIN_LIMIT_PER_IP})
         if retry_after:
             return JSONResponse(
                 {
@@ -305,10 +422,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         user = await asyncio.to_thread(store.authenticate, username, password)
         if user is None:
-            throttle.record_failure(throttle_key)
             return error_response(401, "invalid_credentials", "Invalid username or password")
-        throttle.reset(throttle_key)
-        token = store.create_session(user["id"])
+        throttle.reset(pair_key)
+        throttle.forget_last(ip_key)
+        token = await asyncio.to_thread(store.create_session, user["id"])
         response = JSONResponse({"ok": True, "user": user})
         _set_session_cookie(response, token, request)
         return response
@@ -318,7 +435,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store = auth_store(request)
         token = request.cookies.get(COOKIE_NAME)
         if store is not None and token:
-            store.delete_session(token)
+            await asyncio.to_thread(store.delete_session, token)
         response = JSONResponse({"ok": True})
         _clear_session_cookie(response, request)
         return response
@@ -340,7 +457,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         current_password = str(payload.get("currentPassword") or "")
         new_password = str(payload.get("newPassword") or "")
         try:
-            updated = store.change_password(
+            updated = await asyncio.to_thread(
+                store.change_password,
                 user["id"],
                 current_password,
                 new_password,
@@ -361,7 +479,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return guard
         store = auth_store(request)
         assert store is not None
-        return {"users": store.list_users()}
+        return {"users": await asyncio.to_thread(store.list_users)}
 
     @app.post("/api/auth/users")
     async def auth_create_user(request: Request):
@@ -377,7 +495,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not isinstance(payload, dict):
             return error_response(400, "bad_request", "Expected a JSON object with username and password")
         try:
-            user = store.create_user(
+            user = await asyncio.to_thread(
+                store.create_user,
                 str(payload.get("username") or ""),
                 str(payload.get("password") or ""),
                 role=str(payload.get("role") or "viewer"),
@@ -428,10 +547,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not kwargs:
             return error_response(400, "bad_request", "No supported fields to update")
         try:
-            updated = store.update_user(
+            updated = await asyncio.to_thread(
+                lambda: store.update_user(
                 user_id,
                 keep_token=getattr(request.state, "session_token", None) if user_id == actor["id"] else None,
                 **kwargs,
+                )
             )
         except LastAdminError as exc:
             return error_response(409, "last_admin", str(exc))
@@ -453,7 +574,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if user_id == actor["id"]:
             return error_response(422, "self_change", "You cannot delete your own account")
         try:
-            store.delete_user(user_id)
+            await asyncio.to_thread(store.delete_user, user_id)
         except LastAdminError as exc:
             return error_response(409, "last_admin", str(exc))
         except AuthValidationError as exc:
@@ -463,7 +584,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/projects")
-    async def projects(request: Request) -> dict[str, Any]:
+    def projects(request: Request) -> dict[str, Any]:
         mgr = manager(request)
         try:
             items = mgr.list_projects()
@@ -483,7 +604,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return guard
         internal = _internal_projects_dir(request)
         service = github_service(request)
-        auth_info = service.auth_info() if service is not None else {"configured": False, "mode": "none"}
+        auth_info = (
+            await asyncio.to_thread(service.auth_info)
+            if service is not None
+            else {"configured": False, "mode": "none"}
+        )
         return {
             "internalDir": str(internal) if internal is not None else None,
             "gitAvailable": shutil.which("git") is not None,
@@ -525,7 +650,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         service = github_service(request)
         if service is None:
             return _empty_github_status()
-        return service.status()
+        return await asyncio.to_thread(service.status)
 
     @app.post("/api/github/token")
     async def github_set_token(request: Request):
@@ -545,7 +670,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             service.set_stored_token(payload["token"])
         except ValueError as exc:
             return error_response(422, "validation_error", str(exc))
-        return {"ok": True, "status": service.status()}
+        return {"ok": True, "status": await asyncio.to_thread(service.status)}
 
     @app.delete("/api/github/token")
     async def github_clear_token(request: Request):
@@ -556,7 +681,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if service is None:
             return error_response(400, "github_unavailable", "Internal projects folder is not configured")
         service.set_stored_token(None)
-        return {"ok": True, "status": service.status()}
+        return {"ok": True, "status": await asyncio.to_thread(service.status)}
 
     @app.post("/api/github/app")
     async def github_set_app(request: Request):
@@ -582,14 +707,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if installation_id is not None and not isinstance(installation_id, (str, int)):
             return error_response(400, "bad_request", "installationId must be a string or number")
         try:
-            service.set_stored_app(
+            await asyncio.to_thread(
+                service.set_stored_app,
                 str(app_id),
                 str(installation_id) if installation_id is not None else "",
                 private_key,
             )
         except ValueError as exc:
             return error_response(422, "validation_error", str(exc))
-        return {"ok": True, "status": service.status()}
+        return {"ok": True, "status": await asyncio.to_thread(service.status)}
 
     @app.delete("/api/github/app")
     async def github_clear_app(request: Request):
@@ -600,7 +726,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if service is None:
             return error_response(400, "github_unavailable", "Internal projects folder is not configured")
         service.clear_stored_app()
-        return {"ok": True, "status": service.status()}
+        return {"ok": True, "status": await asyncio.to_thread(service.status)}
 
     @app.post("/api/github/test")
     async def github_test(request: Request):
@@ -639,7 +765,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if service is None:
             return error_response(400, "github_unavailable", "Internal projects folder is not configured")
         results = await service.sync_all(include_disabled=True)
-        return {"ok": all(r.get("ok") for r in results), "results": results, "status": service.status()}
+        status = await asyncio.to_thread(service.status)
+        return {"ok": all(r.get("ok") for r in results), "results": results, "status": status}
 
     @app.post("/api/github/repos/{folder:path}/sync")
     async def github_sync_repo(folder: str, request: Request):
@@ -653,7 +780,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             result = await service.sync_repo(folder)
         except KeyError:
             return error_response(404, "repo_not_found", f"Repository is not tracked: {folder}")
-        return {**result, "status": service.status()}
+        return {**result, "status": await asyncio.to_thread(service.status)}
 
     @app.patch("/api/github/repos/{folder:path}")
     async def github_update_repo(folder: str, request: Request):
@@ -669,10 +796,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload = None
         if not isinstance(payload, dict) or not isinstance(payload.get("autoSync"), bool):
             return error_response(400, "bad_request", "Expected a JSON object with autoSync boolean")
-        repo = service.store.update_repo(folder, auto_sync=payload["autoSync"])
+        repo = await asyncio.to_thread(service.store.update_repo, folder, auto_sync=payload["autoSync"])
         if repo is None:
             return error_response(404, "repo_not_found", f"Repository is not tracked: {folder}")
-        return {"ok": True, "repo": service.decorate_repo(repo)}
+        return {"ok": True, "repo": await asyncio.to_thread(service.decorate_repo, repo)}
 
     @app.post("/api/projects/import/git")
     async def project_import_git(request: Request):
@@ -723,7 +850,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     url_value,
                     branch_value,
                 )
-                result["repo"] = service.decorate_repo(repo)
+                result["repo"] = await asyncio.to_thread(service.decorate_repo, repo)
             except Exception as exc:
                 logger.exception("Git project imported but could not be registered for sync: %s", exc)
         return {"ok": True, **result}
@@ -826,13 +953,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
 
-    # --- project-scoped routes (more specific first) -------------------
-    @app.get("/api/projects/{project_id:path}/files")
-    async def project_files(project_id: str, request: Request):
-        try:
-            entry = manager(request).get_entry(project_id)
-        except KeyError:
-            return error_response(404, "project_not_found", f"Project not found: {project_id}")
+    # --- project-scoped routes ------------------------------------------
+    # Project ids may contain "/" (and may themselves end in "bom", "nets"...),
+    # so a single catch-all route resolves the path explicitly:
+    #   1. the whole path is a known project id      -> project detail
+    #   2. "<id>/-/<resource>[/<file>]"              -> resource (unambiguous form)
+    #   3. "<id>/<resource>" / "<id>/scenes/<file>"  -> resource when <id> is a project
+    #   4. otherwise                                 -> project detail (404 if unknown)
+    # These handlers are plain `def`: FastAPI runs them in its thread pool, so
+    # parsing never blocks the event loop.
+    def _split_project_path(mgr: ProjectManager, rest: str) -> tuple[str, str | None, str | None]:
+        rest = rest.strip("/")
+        if "/-/" in rest:
+            pid, _, tail = rest.partition("/-/")
+            resource, _, file_name = tail.partition("/")
+            return pid, resource, file_name or None
+        if mgr.lookup_project_id(rest) is not None:
+            return rest, None, None
+        parts = rest.split("/")
+        candidates: list[tuple[str, str | None, str | None]] = []
+        if len(parts) >= 2 and parts[-1] in PROJECT_SUBRESOURCES:
+            candidates.append(("/".join(parts[:-1]), parts[-1], None))
+        if len(parts) >= 3 and parts[-2] == "scenes":
+            candidates.append(("/".join(parts[:-2]), "scenes", parts[-1]))
+        # Prefer an interpretation whose project id exists; otherwise fall back
+        # to the first syntactic match (which then yields a clean 404).
+        for candidate in candidates:
+            if mgr.lookup_project_id(candidate[0]) is not None:
+                return candidate
+        return candidates[0] if candidates else (rest, None, None)
+
+    def _payload_response(request: Request, payload: EncodedPayload) -> Response:
+        headers = {
+            "ETag": payload.etag,
+            "Cache-Control": "private, no-cache",
+            "Vary": "Accept-Encoding",
+        }
+        inm = request.headers.get("if-none-match")
+        if inm:
+            tags = {t.strip().removeprefix("W/") for t in inm.split(",")}
+            if payload.etag in tags or "*" in tags:
+                return Response(status_code=304, headers=headers)
+        accept = request.headers.get("accept-encoding", "").lower()
+        if "gzip" in accept:
+            headers["Content-Encoding"] = "gzip"
+            return Response(payload.gzipped(), media_type="application/json", headers=headers)
+        return Response(payload.body, media_type="application/json", headers=headers)
+
+    def _project_files(mgr: ProjectManager, project_id: str) -> dict[str, Any]:
+        entry = mgr.get_entry(project_id)
         files = []
         for rel, digest in sorted(entry.project.file_hashes.items()):
             path = entry.directory / rel
@@ -844,101 +1013,67 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             files.append({"path": rel, "kind": kind, "size": size, "hash": digest})
         return {"projectId": project_id, "files": files}
 
-    @app.get("/api/projects/{project_id:path}/scenes/{file_name}")
-    async def project_scene(
+    def _scene_payload(
+        mgr: ProjectManager,
         project_id: str,
-        file_name: str,
+        file_name: str | None,
+        kind: str | None,
+        sheet: str | None,
+    ) -> EncodedPayload:
+        if file_name is None:
+            if kind in ("pcb", "board"):
+                return mgr.encoded_resource(project_id, "pcb")
+            return mgr.encoded_resource(project_id, "schematic", sheet_id=sheet)
+        project = mgr.get_project_data(project_id)
+        board_name = project.board_file.name if project.board_file else None
+        if file_name in ("pcb", "board") or (board_name and file_name == board_name):
+            return mgr.encoded_resource(project_id, "pcb")
+        if file_name in ("schematic", "sch", "root") or file_name == project.root_sch.name:
+            return mgr.encoded_resource(project_id, "schematic", sheet_id=sheet)
+        if sheet:
+            return mgr.encoded_resource(project_id, "schematic", sheet_id=sheet)
+        return mgr.encoded_resource(project_id, "schematic", file=file_name)
+
+    @app.get("/api/projects/{rest:path}")
+    def project_route(
+        rest: str,
         request: Request,
         sheet: str | None = Query(default=None),
+        kind: str = Query(default="schematic"),
+        variant: str | None = Query(default=None),
     ):
         mgr = manager(request)
+        project_id, resource, file_name = _split_project_path(mgr, rest)
+        not_found_code = "not_found" if resource == "scenes" else "project_not_found"
         try:
-            entry = mgr.get_entry(project_id)
-            project = entry.project
-            board_name = project.board_file.name if project.board_file else None
-            if file_name in ("pcb", "board") or (board_name and file_name == board_name):
-                scene = mgr.get_pcb_scene(project_id)
-            elif file_name in ("schematic", "sch", "root") or file_name == project.root_sch.name:
-                scene = mgr.get_schematic_scene(project_id, sheet_id=sheet, file=None)
-            else:
-                if sheet:
-                    scene = mgr.get_schematic_scene(project_id, sheet_id=sheet)
-                else:
-                    scene = mgr.get_schematic_scene(project_id, file=file_name)
+            if resource is None:
+                return mgr.get_summary(project_id)
+            if resource == "files":
+                return _project_files(mgr, project_id)
+            if resource == "scenes":
+                return _payload_response(request, _scene_payload(mgr, project_id, file_name, kind, sheet))
+            if resource in ("link-map", "bom", "nets", "stackup"):
+                return _payload_response(
+                    request, mgr.encoded_resource(project_id, resource, variant=variant)
+                )
+            return error_response(404, "not_found", f"Unknown project resource: {resource}")
         except KeyError as exc:
-            return error_response(404, "not_found", f"Not found: {exc}")
+            if resource == "scenes":
+                return error_response(404, "not_found", f"Not found: {exc}")
+            return error_response(404, not_found_code, f"Project not found: {project_id}")
         except FileNotFoundError as exc:
-            return error_response(404, "not_found", str(exc))
+            return error_response(404, "no_board" if resource in ("stackup", "scenes") else "not_found", str(exc))
         except PermissionError:
             return error_response(403, "forbidden", "Path is outside configured roots")
         except Exception as exc:
-            logger.exception("Scene build failed")
-            return error_response(422, "parse_error", str(exc))
-        resp = JSONResponse(scene)
-        resp.headers["Cache-Control"] = "private, no-store"
-        resp.headers["ETag"] = f'"{scene.get("revision", "")}-{scene.get("kind", "")}-{scene.get("sheetId", "pcb")}"'
-        return resp
-
-    @app.get("/api/projects/{project_id:path}/link-map")
-    async def project_link_map(project_id: str, request: Request):
-        try:
-            return manager(request).get_link_map(project_id)
-        except KeyError:
-            return error_response(404, "project_not_found", f"Project not found: {project_id}")
-        except Exception as exc:
-            logger.exception("Link map failed")
-            return error_response(422, "link_map_error", str(exc))
-
-    @app.get("/api/projects/{project_id:path}/bom")
-    async def project_bom(project_id: str, request: Request, variant: str | None = Query(default=None)):
-        try:
-            return manager(request).get_bom(project_id, variant)
-        except KeyError:
-            return error_response(404, "project_not_found", f"Project not found: {project_id}")
-
-    @app.get("/api/projects/{project_id:path}/stackup")
-    async def project_stackup(project_id: str, request: Request):
-        try:
-            return manager(request).get_stackup(project_id)
-        except KeyError:
-            return error_response(404, "project_not_found", f"Project not found: {project_id}")
-        except FileNotFoundError as exc:
-            return error_response(404, "no_board", str(exc))
-
-    @app.get("/api/projects/{project_id:path}/nets")
-    async def project_nets(project_id: str, request: Request):
-        try:
-            return manager(request).get_nets(project_id)
-        except KeyError:
-            return error_response(404, "project_not_found", f"Project not found: {project_id}")
-
-    @app.get("/api/projects/{project_id:path}/scenes")
-    async def project_scene_query(
-        project_id: str,
-        request: Request,
-        kind: str = Query(default="schematic"),
-        sheet: str | None = Query(default=None),
-    ):
-        mgr = manager(request)
-        try:
-            if kind in ("pcb", "board"):
-                return mgr.get_pcb_scene(project_id)
-            return mgr.get_schematic_scene(project_id, sheet_id=sheet)
-        except KeyError:
-            return error_response(404, "not_found", "Scene not found")
-        except FileNotFoundError as exc:
-            return error_response(404, "no_board", str(exc))
-
-    @app.get("/api/projects/{project_id:path}")
-    async def project_detail(project_id: str, request: Request):
-        try:
-            entry = manager(request).get_entry(project_id)
-            return manager(request).get_summary(project_id)
-        except KeyError:
-            return error_response(404, "project_not_found", f"Project not found: {project_id}")
-        except Exception as exc:
-            logger.exception("Project load failed")
-            return error_response(422, "parse_error", str(exc))
+            logger.exception("Project request failed: %s", rest)
+            code = {
+                "link-map": "link_map_error",
+                "bom": "bom_error",
+                "nets": "nets_error",
+                "stackup": "parse_error",
+            }.get(resource or "", "parse_error")
+            return error_response(422, code, str(exc))
 
     # --- KiCad library explorer -----------------------------------------
     def _project_dir(request: Request, project: str | None) -> tuple[Path | None, JSONResponse | None]:
@@ -951,7 +1086,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return None, error_response(404, "project_not_found", f"Project not found: {project}")
 
     @app.get("/api/libraries")
-    async def libraries(request: Request, project: str | None = Query(default=None)):
+    def libraries(request: Request, project: str | None = Query(default=None)):
         project_dir, err = _project_dir(request, project)
         if err is not None or project_dir is None:
             return err
@@ -963,7 +1098,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"projectId": project, "directory": str(project_dir), **data}
 
     @app.get("/api/libraries/symbols")
-    async def library_symbols(
+    def library_symbols(
         request: Request,
         library: str = Query(...),
         project: str | None = Query(default=None),
@@ -982,7 +1117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return error_response(422, "library_error", str(exc))
 
     @app.get("/api/libraries/symbol")
-    async def library_symbol(
+    def library_symbol(
         request: Request,
         library: str = Query(...),
         symbol: str = Query(...),
@@ -1002,7 +1137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return error_response(422, "library_error", str(exc))
 
     @app.get("/api/libraries/footprints")
-    async def library_footprints(
+    def library_footprints(
         request: Request,
         library: str = Query(...),
         project: str | None = Query(default=None),
@@ -1021,7 +1156,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return error_response(422, "library_error", str(exc))
 
     @app.get("/api/libraries/footprint")
-    async def library_footprint(
+    def library_footprint(
         request: Request,
         library: str = Query(...),
         footprint: str = Query(...),

@@ -8,6 +8,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+# Loopback and private / container networks (Docker, Traefik, Dokploy).
+DEFAULT_TRUSTED_PROXIES = (
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "fc00::/7",
+)
+
+
 @dataclass
 class Settings:
     roots: list[Path] = field(default_factory=list)
@@ -16,8 +27,9 @@ class Settings:
     watch: bool = True
     frontend_dist: Path = field(default_factory=lambda: Path(__file__).resolve().parents[2] / "frontend" / "dist")
     internal_dir: Path | None = None
-    # Authentication settings. auth_enabled defaults to False so tests and
-    # local single-user runs keep working unless explicitly configured.
+    # Authentication settings. The dataclass default (False) is only used by
+    # programmatic/test construction; load_settings() enables auth unless
+    # KICTARCE_AUTH=off is set explicitly.
     auth_enabled: bool = False
     auth_db: Path | None = None
     admin_username: str = "admin"
@@ -32,6 +44,8 @@ class Settings:
     github_app_installation_id: str | None = None
     github_app_private_key: str | None = None
     github_poll_interval: int = 0
+    # Peers whose X-Forwarded-For header is trusted (reverse proxies).
+    trusted_proxies: list[str] = field(default_factory=lambda: list(DEFAULT_TRUSTED_PROXIES))
 
 
 def resolve_auth_db(settings: Settings) -> Path:
@@ -51,9 +65,13 @@ def resolve_sync_db(settings: Settings) -> Path:
 
 
 def _auth_db_has_users(path: Path) -> bool:
+    """Whether the auth DB has active users. Fails closed: errors count as "yes"."""
     try:
         if not path.exists():
             return False
+    except OSError:
+        return True
+    try:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
         try:
             row = conn.execute("SELECT 1 FROM users WHERE disabled = 0 LIMIT 1").fetchone()
@@ -61,7 +79,9 @@ def _auth_db_has_users(path: Path) -> bool:
         finally:
             conn.close()
     except Exception:
-        return False
+        # Unreadable / locked / corrupt database: never silently fall back to
+        # an unauthenticated server.
+        return True
 
 
 def _parse_bool_env(name: str, default: bool | None) -> bool | None:
@@ -105,14 +125,11 @@ def load_settings() -> Settings:
     admin_password = os.environ.get("KICTARCE_ADMIN_PASSWORD") or None
     admin_password_hash = os.environ.get("KICTARCE_ADMIN_PASSWORD_HASH") or None
 
+    # Authentication is on unless explicitly disabled with KICTARCE_AUTH=off
+    # (or 0/false/no). "auto"/unset behaves like "on": the server refuses to
+    # start until an admin password or an existing user is configured.
     auth_raw = os.environ.get("KICTARCE_AUTH", "auto").strip().lower()
-    if auth_raw in ("0", "false", "no", "off"):
-        auth_enabled = False
-    elif auth_raw in ("1", "true", "yes", "on"):
-        auth_enabled = True
-    else:
-        resolved_db = auth_db if auth_db is not None else (internal_dir.parent / "auth.db").resolve()
-        auth_enabled = bool(admin_password or admin_password_hash) or _auth_db_has_users(resolved_db)
+    auth_enabled = auth_raw not in ("0", "false", "no", "off")
 
     try:
         session_days = max(1, int(os.environ.get("KICTARCE_SESSION_DAYS", "30")))
@@ -146,8 +163,15 @@ def load_settings() -> Settings:
     except ValueError:
         github_poll_interval = 60
 
+    proxies_raw = os.environ.get("KICTARCE_TRUSTED_PROXIES")
+    if proxies_raw is None:
+        trusted_proxies = list(DEFAULT_TRUSTED_PROXIES)
+    else:
+        trusted_proxies = [p.strip() for p in proxies_raw.replace(";", ",").split(",") if p.strip()]
+
     return Settings(
         roots=roots,
+        trusted_proxies=trusted_proxies,
         host=os.environ.get("VIEWER_HOST", "0.0.0.0"),
         port=int(os.environ.get("VIEWER_PORT", "8000")),
         watch=os.environ.get("VIEWER_WATCH", "1") not in ("0", "false", "no"),

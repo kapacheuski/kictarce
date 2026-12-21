@@ -1,6 +1,8 @@
 # Docker Compose stack for Dokploy.
-# Publishes a host port (default 8091, override with KICTARCE_PORT) and also
-# exposes container port 8000 for Dokploy's Domains tab / Traefik routing.
+# The container port 8000 is only exposed on Dokploy's internal network and
+# reached through Traefik (Dokploy Domains tab). No host port is published, so
+# the app cannot be reached around the proxy. For temporary direct access use an
+# SSH tunnel or `docker compose -f deploy/docker-compose.yml` locally.
 
 services:
   kictarce:
@@ -10,10 +12,6 @@ services:
     image: "${KICTARCE_IMAGE:-kictarce:latest}"
     restart: unless-stopped
     init: true
-    # Direct access via http://SERVER_IP:${KICTARCE_PORT:-8091}/.
-    # Change KICTARCE_PORT in Dokploy's Environment tab if 8091 is taken.
-    ports:
-      - "${KICTARCE_PORT:-8091}:8000"
     expose:
       - "8000"
     networks:
@@ -24,8 +22,13 @@ services:
       VIEWER_HOST: 0.0.0.0
       VIEWER_PORT: "8000"
       VIEWER_WATCH: "${VIEWER_WATCH:-1}"
-      # Authentication: auto-enables when admin credentials or existing users exist.
-      KICTARCE_AUTH: "${KICTARCE_AUTH:-auto}"
+      # Authentication is always on unless KICTARCE_AUTH=off (not recommended
+      # here). Set KICTARCE_ADMIN_PASSWORD (or _HASH) for the first deploy.
+      KICTARCE_AUTH: "${KICTARCE_AUTH:-on}"
+      # Reverse proxies whose X-Forwarded-For is trusted (login throttling).
+      # Default: loopback + private ranges (Docker/Traefik networks).
+      KICTARCE_TRUSTED_PROXIES: "${KICTARCE_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
+      KICTARCE_CACHE_PROJECTS: "${KICTARCE_CACHE_PROJECTS:-8}"
       KICTARCE_ADMIN_USERNAME: "${KICTARCE_ADMIN_USERNAME:-admin}"
       KICTARCE_ADMIN_PASSWORD: "${KICTARCE_ADMIN_PASSWORD:-}"
       KICTARCE_ADMIN_PASSWORD_HASH: "${KICTARCE_ADMIN_PASSWORD_HASH:-}"

@@ -7,15 +7,21 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "${KICTARCE_PORT:-8091}:8000"
+      # Bound to localhost by default. Set KICTARCE_BIND=0.0.0.0 to expose it on
+      # the network (only with authentication enabled).
+      - "${KICTARCE_BIND:-127.0.0.1}:${KICTARCE_PORT:-8091}:8000"
     environment:
       VIEWER_ROOTS: /projects
       KICTARCE_INTERNAL_DIR: /data/projects
       VIEWER_HOST: 0.0.0.0
       VIEWER_PORT: "8000"
       VIEWER_WATCH: "${VIEWER_WATCH:-1}"
-      # Authentication: auto-enables when admin credentials or existing users exist.
-      KICTARCE_AUTH: "${KICTARCE_AUTH:-auto}"
+      # Authentication is on unless KICTARCE_AUTH=off. With auth off, admin
+      # actions only work from the container's loopback, i.e. effectively never
+      # through Docker port mapping: configure an admin password instead.
+      KICTARCE_AUTH: "${KICTARCE_AUTH:-on}"
+      KICTARCE_TRUSTED_PROXIES: "${KICTARCE_TRUSTED_PROXIES:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}"
+      KICTARCE_CACHE_PROJECTS: "${KICTARCE_CACHE_PROJECTS:-8}"
       KICTARCE_ADMIN_USERNAME: "${KICTARCE_ADMIN_USERNAME:-admin}"
       KICTARCE_ADMIN_PASSWORD: "${KICTARCE_ADMIN_PASSWORD:-}"
       KICTARCE_ADMIN_PASSWORD_HASH: "${KICTARCE_ADMIN_PASSWORD_HASH:-}"

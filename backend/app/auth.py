@@ -11,6 +11,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,8 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SCRYPT_MAXMEM = 64 * 1024 * 1024
+# Session last_seen_at is written at most once per interval per session.
+LAST_SEEN_INTERVAL_SECONDS = 60
 
 
 class AuthError(Exception):
@@ -109,6 +112,18 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
+_DUMMY_HASH: str | None = None
+_DUMMY_LOCK = threading.Lock()
+
+
+def _dummy_hash() -> str:
+    global _DUMMY_HASH
+    with _DUMMY_LOCK:
+        if _DUMMY_HASH is None:
+            _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+        return _DUMMY_HASH
+
+
 def normalize_username(username: str) -> str:
     value = (username or "").strip()
     if not USERNAME_RE.match(value):
@@ -135,6 +150,8 @@ class AuthStore:
         self.session_days = max(1, int(session_days))
         self.enabled = enabled
         self._lock = threading.RLock()
+        # token hash -> monotonic time of the last last_seen_at write.
+        self._last_seen_writes: OrderedDict[str, float] = OrderedDict()
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -369,9 +386,16 @@ class AuthStore:
         with self._lock, self._db() as conn:
             row = conn.execute("SELECT * FROM users WHERE username = ?", (value,)).fetchone()
             if row is None or row["disabled"]:
-                return None
-            encoded = row["password_hash"]
-            user = self._row_to_user(row)
+                encoded = None
+                user = None
+            else:
+                encoded = row["password_hash"]
+                user = self._row_to_user(row)
+        if encoded is None:
+            # Spend the same scrypt work for unknown/disabled users so response
+            # timing does not reveal which usernames exist.
+            verify_password(password, _dummy_hash())
+            return None
         if not verify_password(password, encoded):
             return None
         return user
@@ -406,10 +430,17 @@ class AuthStore:
             ).fetchone()
             if row is None:
                 return None
-            conn.execute(
-                "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
-                (utc_iso(), token_hash),
-            )
+            now_mono = time.monotonic()
+            last = self._last_seen_writes.get(token_hash)
+            if last is None or now_mono - last >= LAST_SEEN_INTERVAL_SECONDS:
+                conn.execute(
+                    "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
+                    (utc_iso(), token_hash),
+                )
+                self._last_seen_writes[token_hash] = now_mono
+                self._last_seen_writes.move_to_end(token_hash)
+                while len(self._last_seen_writes) > 10_000:
+                    self._last_seen_writes.popitem(last=False)
             return self._row_to_user(row)
 
     def delete_session(self, token: str | None) -> None:
@@ -446,13 +477,28 @@ class AuthStore:
 
 
 class LoginThrottle:
-    """In-memory per-key login failure throttle."""
+    """In-memory login attempt throttle.
 
-    def __init__(self, max_attempts: int = 5, window_seconds: int = 300, lockout_seconds: int = 60) -> None:
+    Attempts are recorded *before* the password is verified (see
+    :meth:`try_acquire`), so parallel guesses are counted. Callers use two keys
+    per login: ``(ip, username)`` with a small limit and ``ip`` alone with a
+    larger limit. There is deliberately no global per-username key, so an
+    attacker cannot lock the admin out from a single address.
+    """
+
+    def __init__(
+        self,
+        max_attempts: int = 5,
+        window_seconds: int = 300,
+        lockout_seconds: int = 60,
+        *,
+        max_keys: int = 10_000,
+    ) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
         self.lockout_seconds = lockout_seconds
-        self._events: dict[str, list[float]] = {}
+        self.max_keys = max_keys
+        self._events: OrderedDict[str, list[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def _prune(self, key: str, now: float) -> list[float]:
@@ -463,21 +509,59 @@ class LoginThrottle:
             self._events.pop(key, None)
         return events
 
-    def retry_after(self, key: str) -> int:
+    def _retry_after_locked(self, key: str, now: float, limit: int) -> int:
+        events = self._prune(key, now)
+        if len(events) >= limit and now - events[-1] < self.lockout_seconds:
+            return max(1, int(self.lockout_seconds - (now - events[-1])) + 1)
+        return 0
+
+    def _record_locked(self, key: str, now: float, limit: int) -> None:
+        events = self._prune(key, now)
+        events.append(now)
+        self._events[key] = events[-max(limit, 1) * 2 :]
+        self._events.move_to_end(key)
+        if len(self._events) > self.max_keys:
+            # Drop expired keys first, then the least recently used ones.
+            for stale in [k for k, v in self._events.items() if not v or now - v[-1] >= self.window_seconds]:
+                self._events.pop(stale, None)
+            while len(self._events) > self.max_keys:
+                self._events.popitem(last=False)
+
+    def retry_after(self, key: str, limit: int | None = None) -> int:
+        with self._lock:
+            return self._retry_after_locked(key, time.time(), limit or self.max_attempts)
+
+    def try_acquire(self, limits: dict[str, int]) -> int:
+        """Atomically check all keys; when none is locked, record one attempt on each.
+
+        Returns 0 when the attempt may proceed, otherwise the seconds to wait.
+        """
         now = time.time()
         with self._lock:
-            events = self._prune(key, now)
-            if len(events) >= self.max_attempts and now - events[-1] < self.lockout_seconds:
-                return max(1, int(self.lockout_seconds - (now - events[-1])) + 1)
+            wait = max((self._retry_after_locked(k, now, n) for k, n in limits.items()), default=0)
+            if wait:
+                return wait
+            for key, limit in limits.items():
+                self._record_locked(key, now, limit)
             return 0
 
     def record_failure(self, key: str) -> None:
-        now = time.time()
         with self._lock:
-            events = self._prune(key, now)
-            events.append(now)
-            self._events[key] = events[-self.max_attempts * 2 :]
+            self._record_locked(key, time.time(), self.max_attempts)
+
+    def forget_last(self, key: str) -> None:
+        """Remove the most recent attempt for key (used after a successful login)."""
+        with self._lock:
+            events = self._events.get(key)
+            if events:
+                events.pop()
+                if not events:
+                    self._events.pop(key, None)
 
     def reset(self, key: str) -> None:
         with self._lock:
             self._events.pop(key, None)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._events)
