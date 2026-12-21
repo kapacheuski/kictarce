@@ -1,8 +1,9 @@
 # Docker Compose stack for Dokploy.
-# The container port 8000 is only exposed on Dokploy's internal network and
-# reached through Traefik (Dokploy Domains tab). No host port is published, so
-# the app cannot be reached around the proxy. For temporary direct access use an
-# SSH tunnel or `docker compose -f deploy/docker-compose.yml` locally.
+# Publishes host port KICTARCE_PORT (default 8091, bind KICTARCE_BIND default
+# 0.0.0.0) for direct/Tailscale access and also exposes container port 8000 on
+# dokploy-network for Dokploy's Domains tab / Traefik routing. Set
+# KICTARCE_BIND=127.0.0.1 to restrict the published port to localhost when
+# using only a Traefik domain.
 
 services:
   kictarce:
@@ -12,6 +13,11 @@ services:
     image: "${KICTARCE_IMAGE:-kictarce:latest}"
     restart: unless-stopped
     init: true
+    ports:
+      # Direct access via http://SERVER_IP:8091/ (or Tailscale hostname:8091).
+      # Override KICTARCE_PORT if 8091 is taken, or KICTARCE_BIND=127.0.0.1 to
+      # restrict direct access to the host itself.
+      - "${KICTARCE_BIND:-0.0.0.0}:${KICTARCE_PORT:-8091}:8000"
     expose:
       - "8000"
     networks:

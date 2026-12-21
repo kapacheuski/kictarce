@@ -3,8 +3,9 @@
 KicTarce can be deployed as a **Docker Compose** service in Dokploy using the
 root-level [`docker-compose.dokploy.yml`](../docker-compose.dokploy.yml). That
 stack builds the image from the repository, runs as a non-root user, mounts
-KiCad projects read-only, and exposes container port `8000` only to
-Dokploy/Traefik domain routing (no host port is published).
+KiCad projects read-only, publishes a configurable host port (default
+`0.0.0.0:8091`, for direct/Tailscale access) and exposes container port `8000`
+on `dokploy-network` for Traefik/Dokploy domain routing.
 
 ## 1. Prepare the KiCad projects directory on the server (optional)
 
@@ -60,6 +61,8 @@ image includes `git` for Git imports.
    ```env
    VIEWER_WATCH=1
    KICTARCE_AUTH=on
+   # Optional published host port for direct/Tailscale access (default 0.0.0.0:8091)
+   KICTARCE_PORT=8091
    KICTARCE_ADMIN_USERNAME=admin
    KICTARCE_ADMIN_PASSWORD=change-me-to-a-strong-password
    ```
@@ -133,11 +136,14 @@ image includes `git` for Git imports.
 
 ## 3. Access the viewer
 
-The stack does **not** publish a host port: container port `8000` is only
-exposed on `dokploy-network` and reached through Traefik, so nobody can bypass
-the proxy (and its HTTPS) by connecting to `SERVER_IP:8091`. Configure a
-domain as below. For temporary direct access use an SSH tunnel to the
-container, e.g. `ssh -L 8091:<container-ip>:8000 server`.
+The stack publishes host port `KICTARCE_PORT` (default `8091`, on
+`KICTARCE_BIND`, default `0.0.0.0`) and also exposes container port `8000` on
+`dokploy-network` for a Dokploy domain/Traefik route. You can use either:
+
+- direct access: `http://SERVER_IP:8091/` or `http://<tailscale-hostname>:8091/`
+  (set `KICTARCE_BIND=127.0.0.1` in the Environment tab to disable direct
+  network access and keep only the Traefik domain), or
+- a Dokploy domain as below (recommended for HTTPS / public access).
 
 ### Route a Dokploy domain to the container
 
@@ -195,16 +201,22 @@ Expected response contains `"status":"ok"`.
   ```bash
   sudo -u '#10001' ls /srv/kictarce-projects
   ```
-- **Container healthy but domain does not load (no requests in container
-  logs):** the container is not reachable by Traefik. The stack attaches
-  `kictarce` to the external `dokploy-network` and sets
-  `traefik.docker.network=dokploy-network`. Make sure the Dokploy domain routes
-  to service `kictarce` on port `8000`, then redeploy the Compose stack so the
-  network/labels are applied. Check Dokploy's Traefik logs for 404/504 errors.
-- **Container unhealthy / startup error about authentication:** if
-  authentication is on (the default) without any users, the server exits with a clear
-  message. Set `KICTARCE_ADMIN_USERNAME` and `KICTARCE_ADMIN_PASSWORD`, or
-  create a user via `docker compose exec kictarce python -m app.auth_cli add-user ... --role admin`.
+- **Container healthy / no requests in logs:** the host can reach the app
+  internally (healthcheck), but browser traffic is not reaching this container.
+  - Direct/Tailscale access `http://host:8091/`: verify the compose stack has
+    `ports: - "${KICTARCE_BIND:-0.0.0.0}:${KICTARCE_PORT:-8091}:8000"` and that
+    `KICTARCE_BIND` is not set to `127.0.0.1` when connecting remotely.
+  - Domain access (no requests in container logs): the container is not
+    reachable by Traefik. The stack attaches `kictarce` to the external
+    `dokploy-network` and sets `traefik.docker.network=dokploy-network`. Make
+    sure the Dokploy domain routes to service `kictarce` on port `8000`, then
+    redeploy the Compose stack so the network/labels are applied. Check
+    Dokploy's Traefik logs for 404/504 errors.
+- **Authentication / first deploy:** if authentication is on (the default)
+  without any users, the web UI shows a first-time setup form to create the
+  first administrator. Set `KICTARCE_ADMIN_USERNAME` and
+  `KICTARCE_ADMIN_PASSWORD` to bootstrap one automatically, or create users via
+  `docker compose exec kictarce python -m app.auth_cli add-user ... --role admin`.
 - **Container unhealthy:** inspect Dokploy deployment logs. The healthcheck
   calls `http://127.0.0.1:8000/api/health` inside the container.
 - **HTML loads but API/SSE fails:** make sure the Dokploy domain routes to
