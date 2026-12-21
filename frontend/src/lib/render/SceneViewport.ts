@@ -2785,15 +2785,25 @@ export class SceneViewport {
       if (showName) {
         const tx = pin.ex + ux * 0.55;
         const ty = pin.ey + uy * 0.55;
+        const isHorizontalPin = Math.abs(ux) > Math.abs(uy);
         let ax = 0.5;
         let ay = 0.5;
-        if (Math.abs(ux) > Math.abs(uy)) {
+        let rotation = 0;
+        if (isHorizontalPin) {
           ax = ux > 0 ? 0 : 1;
         } else {
-          ay = uy > 0 ? 0 : 1;
-          ax = 0.5;
+          // KiCad draws pin names along the pin; vertical pin names read
+          // bottom-to-top and grow into the body from the body edge.
+          rotation = -Math.PI / 2;
+          ax = uy > 0 ? 1 : 0;
         }
-        const nt = makeText(pin.name, pinFontSize, theme.pinText, { font: FONT_MONO, weight: '400', ax, ay });
+        const nt = makeText(pin.name, pinFontSize, theme.pinText, {
+          font: FONT_MONO,
+          weight: '400',
+          ax,
+          ay,
+          rotation,
+        });
         nt.position.set(tx, ty);
         texts.addChild(nt);
       }
@@ -2806,13 +2816,17 @@ export class SceneViewport {
           weight: '400',
           ax: 0.5,
           ay: 0.5,
+          rotation: isHorizontal ? 0 : -Math.PI / 2,
         });
         // Use the actual text bounds to keep a clear gap between the number
         // and the pin line: horizontal pin numbers sit above the pin on both
-        // sides; vertical pin numbers sit beside it.
+        // sides; vertical pin numbers are rotated with the pin and sit beside
+        // it.
         const lineGap = 0.16;
-        const mx = isHorizontal ? midX : midX - (num.width / 2 + lineGap);
-        const my = isHorizontal ? midY - (num.height / 2 + lineGap) : midY;
+        const halfW = isHorizontal ? num.width / 2 : num.height / 2;
+        const halfH = isHorizontal ? num.height / 2 : num.width / 2;
+        const mx = isHorizontal ? midX : midX - (halfW + lineGap);
+        const my = isHorizontal ? midY - (halfH + lineGap) : midY;
         num.position.set(mx, my);
         texts.addChild(num);
       }
