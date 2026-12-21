@@ -70,6 +70,8 @@ class LibSubSymbol:
     body_style: int
     shapes: list[LibShape] = field(default_factory=list)
     pins: list[LibPin] = field(default_factory=list)
+    # KiCad 7+ ``(unit_name "...")`` inside the unit's sub-symbol.
+    unit_name: str = ""
 
 
 @dataclass
@@ -303,6 +305,7 @@ def parse_lib_symbol(node: list) -> LibSymbol:
             except ValueError:
                 pass
         parsed = LibSubSymbol(unit=unit, body_style=style)
+        parsed.unit_name = sx.atom(sx.child(sub, "unit_name"), 1, "") or ""
         for child in sx.children(sub):
             ck = child[0]
             if ck == "pin":

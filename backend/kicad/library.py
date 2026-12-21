@@ -595,94 +595,128 @@ def symbol_preview_in(target: Path, fmt: str, library: str, symbol: str) -> dict
             except KeyError:
                 pass
 
-        shapes: list[dict[str, Any]] = []
-        pins: list[dict[str, Any]] = []
-        bbox_points: list[tuple[float, float]] = []
-        for sub in selected_subsymbols(lib, 1, 1):
-            for sh in sub.shapes:
-                if sh.kind == "polyline":
-                    pts = [[round(x, 4), round(-y, 4)] for x, y in sh.points]
-                    shapes.append(
-                        {
-                            "type": "polyline",
-                            "points": pts,
-                            "width": sh.width or 0.18,
-                            "fill": sh.fill or "none",
-                            "strokeType": sh.stroke_type or "default",
-                        }
-                    )
-                    bbox_points.extend((float(p[0]), float(p[1])) for p in pts)
-                elif sh.kind == "circle":
-                    cx, cy = sh.x, -sh.y
-                    shapes.append(
-                        {
-                            "type": "circle",
-                            "x": round(cx, 4),
-                            "y": round(cy, 4),
-                            "radius": round(sh.radius, 4),
-                            "width": sh.width or 0.18,
-                            "fill": sh.fill or "none",
-                            "strokeType": sh.stroke_type or "default",
-                        }
-                    )
-                    bbox_points.append((cx - sh.radius, cy - sh.radius))
-                    bbox_points.append((cx + sh.radius, cy + sh.radius))
-                elif sh.kind == "text":
-                    tx, ty = sh.x, -sh.y
-                    shapes.append(
-                        {
-                            "type": "text",
-                            "x": round(tx, 4),
-                            "y": round(ty, 4),
-                            "text": sh.text,
-                            "fontSize": sh.font_size,
-                            "angle": -sh.angle,
-                            "justify": sh.justify,
-                        }
-                    )
-                    bbox_points.append((tx, ty))
-            for pin in sub.pins:
-                rad = math.radians(pin.angle)
-                ex = pin.x + pin.length * math.cos(rad)
-                ey = pin.y + pin.length * math.sin(rad)
-                py = -pin.y
-                pey = -ey
-                pins.append(
-                    {
-                        "number": pin.number,
-                        "name": pin.name,
-                        "kind": pin.kind,
-                        "x": round(pin.x, 4),
-                        "y": round(py, 4),
-                        "ex": round(ex, 4),
-                        "ey": round(pey, 4),
-                        "hidden": bool(pin.hidden),
-                        "showName": not (lib.pin_names_hidden or pin.name_hidden),
-                        "showNumber": not (lib.pin_numbers_hidden or pin.number_hidden),
-                    }
-                )
-                if not pin.hidden:
-                    bbox_points.extend([(pin.x, py), (ex, pey)])
-
         fields = _property_fields(node)
-        for field in fields:
-            if not field["hidden"] and field["name"] not in ("Footprint", "Datasheet", "Description"):
-                bbox_points.append((float(field["x"]), float(field["y"])))
+        field_points = [
+            (float(f["x"]), float(f["y"]))
+            for f in fields
+            if not f["hidden"] and f["name"] not in ("Footprint", "Datasheet", "Description")
+        ]
 
-        units = {sub.unit for sub in lib.sub_symbols if sub.unit > 0}
+        def geometry(subs: list) -> dict[str, Any]:
+            shapes: list[dict[str, Any]] = []
+            pins: list[dict[str, Any]] = []
+            bbox_points: list[tuple[float, float]] = list(field_points)
+            for sub in subs:
+                for sh in sub.shapes:
+                    if sh.kind == "polyline":
+                        pts = [[round(x, 4), round(-y, 4)] for x, y in sh.points]
+                        shapes.append(
+                            {
+                                "type": "polyline",
+                                "points": pts,
+                                "width": sh.width or 0.18,
+                                "fill": sh.fill or "none",
+                                "strokeType": sh.stroke_type or "default",
+                            }
+                        )
+                        bbox_points.extend((float(p[0]), float(p[1])) for p in pts)
+                    elif sh.kind == "circle":
+                        cx, cy = sh.x, -sh.y
+                        shapes.append(
+                            {
+                                "type": "circle",
+                                "x": round(cx, 4),
+                                "y": round(cy, 4),
+                                "radius": round(sh.radius, 4),
+                                "width": sh.width or 0.18,
+                                "fill": sh.fill or "none",
+                                "strokeType": sh.stroke_type or "default",
+                            }
+                        )
+                        bbox_points.append((cx - sh.radius, cy - sh.radius))
+                        bbox_points.append((cx + sh.radius, cy + sh.radius))
+                    elif sh.kind == "text":
+                        tx, ty = sh.x, -sh.y
+                        shapes.append(
+                            {
+                                "type": "text",
+                                "x": round(tx, 4),
+                                "y": round(ty, 4),
+                                "text": sh.text,
+                                "fontSize": sh.font_size,
+                                "angle": -sh.angle,
+                                "justify": sh.justify,
+                            }
+                        )
+                        bbox_points.append((tx, ty))
+                for pin in sub.pins:
+                    rad = math.radians(pin.angle)
+                    ex = pin.x + pin.length * math.cos(rad)
+                    ey = pin.y + pin.length * math.sin(rad)
+                    py = -pin.y
+                    pey = -ey
+                    pins.append(
+                        {
+                            "number": pin.number,
+                            "name": pin.name,
+                            "kind": pin.kind,
+                            "x": round(pin.x, 4),
+                            "y": round(py, 4),
+                            "ex": round(ex, 4),
+                            "ey": round(pey, 4),
+                            "hidden": bool(pin.hidden),
+                            "showName": not (lib.pin_names_hidden or pin.name_hidden),
+                            "showNumber": not (lib.pin_numbers_hidden or pin.number_hidden),
+                        }
+                    )
+                    if not pin.hidden:
+                        bbox_points.extend([(pin.x, py), (ex, pey)])
+            return {"shapes": shapes, "pins": pins, "extent": _extent_from_points(bbox_points, 4.0)}
+
+        # Units (A, B, ...) and the optional DeMorgan alternate body style.
+        # Unit 0 / body style 0 graphics are common to every unit.
+        unit_numbers = sorted({sub.unit for sub in lib.sub_symbols if sub.unit > 0}) or [1]
+        has_demorgan = any(sub.body_style == 2 for sub in lib.sub_symbols)
+        unit_names = {sub.unit: sub.unit_name for sub in lib.sub_symbols if sub.unit > 0 and sub.unit_name}
+        units: list[dict[str, Any]] = []
+        all_pins: list[dict[str, Any]] = []
+        for u in unit_numbers:
+            normal = geometry(selected_subsymbols(lib, u, 1))
+            entry: dict[str, Any] = {"unit": u, "name": unit_names.get(u, ""), **normal}
+            if has_demorgan:
+                entry["demorgan"] = geometry(selected_subsymbols(lib, u, 2))
+            units.append(entry)
+            for pin in normal["pins"]:
+                all_pins.append({**pin, "unit": u})
+        # Pins shared by all units (unit 0) would repeat in every unit: list once.
+        seen: set[tuple] = set()
+        unique_pins: list[dict[str, Any]] = []
+        common_numbers = {p.number for sub in lib.sub_symbols if sub.unit == 0 for p in sub.pins}
+        for pin in all_pins:
+            key = (pin["number"], pin["name"]) if pin["number"] in common_numbers else (pin["unit"], pin["number"], pin["name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            unique_pins.append({**pin, "unit": 0} if pin["number"] in common_numbers else pin)
+
+        first = units[0]
         properties = {k: v for k, v in lib.properties.items()}
         return {
             "library": library,
             "name": name,
             "properties": properties,
             "fields": fields,
-            "shapes": shapes,
-            "pins": pins,
-            "pinCount": len(pins),
-            "unitCount": len(units) or 1,
+            # Top-level geometry = unit A, normal body style (backward compatible).
+            "shapes": first["shapes"],
+            "pins": first["pins"],
+            "pinCount": len(unique_pins),
+            "unitCount": len(unit_numbers),
+            "units": units,
+            "allPins": unique_pins,
+            "hasDemorgan": has_demorgan,
             "power": lib.power_global,
             "pinNameOffset": PIN_NAME_OFFSET_DEFAULT if lib.pin_name_offset is None else lib.pin_name_offset,
-            "extent": _extent_from_points(bbox_points, 4.0),
+            "extent": first["extent"],
         }
 
     return _cache_get(f"sympreview:{target}:{fmt}:{library}:{symbol}", signature, load)

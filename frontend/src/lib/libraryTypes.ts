@@ -59,6 +59,22 @@ export interface SymbolPin {
   hidden: boolean;
   showName: boolean;
   showNumber: boolean;
+  /** In SymbolPreview.allPins: the unit (1 = A); 0 = common to all units. */
+  unit?: number;
+}
+
+export interface SymbolGeometry {
+  shapes: SymbolShape[];
+  pins: SymbolPin[];
+  extent: LibraryExtent;
+}
+
+export interface SymbolUnit extends SymbolGeometry {
+  unit: number;
+  /** KiCad unit_name, if set. */
+  name: string;
+  /** Alternate (DeMorgan) body style geometry, when the symbol has one. */
+  demorgan?: SymbolGeometry;
 }
 
 export interface SymbolField {
@@ -81,6 +97,11 @@ export interface SymbolPreview {
   pins: SymbolPin[];
   pinCount: number;
   unitCount: number;
+  /** Geometry per unit; top-level shapes/pins/extent are unit A. */
+  units?: SymbolUnit[];
+  /** Pins of all units (with `unit`), shared pins listed once. */
+  allPins?: SymbolPin[];
+  hasDemorgan?: boolean;
   power: boolean;
   /** KiCad pin name offset (mm); 0 = names outside, above the pin line. */
   pinNameOffset?: number;

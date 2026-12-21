@@ -267,7 +267,40 @@
   /** Footprint shown in the combined view's footprint / 3D panes. */
   const paneFootprint = $derived(mode === 'footprints' ? footprintPreview : comboFootprint);
   /** Symbol shown in the combined view's symbol pane. */
-  const paneSymbol = $derived(mode === 'symbols' ? symbolPreview : comboSymbol);
+  const paneSymbolRaw = $derived(mode === 'symbols' ? symbolPreview : comboSymbol);
+  // Multi-unit symbols: which unit (1 = A) and body style the symbol window shows.
+  let symbolUnit = $state(1);
+  let symbolDemorgan = $state(false);
+  const paneSymbolKey = $derived(paneSymbolRaw ? `${paneSymbolRaw.libraryId ?? paneSymbolRaw.library}:${paneSymbolRaw.name}` : '');
+  $effect(() => {
+    void paneSymbolKey;
+    untrack(() => {
+      symbolUnit = 1;
+      symbolDemorgan = false;
+    });
+  });
+  const paneUnits = $derived(paneSymbolRaw?.units ?? []);
+  const paneSymbol = $derived.by(() => {
+    const sym = paneSymbolRaw;
+    if (!sym || !sym.units?.length) return sym;
+    const unit = sym.units.find((u) => u.unit === symbolUnit) ?? sym.units[0];
+    const geo = symbolDemorgan && unit.demorgan ? unit.demorgan : unit;
+    return { ...sym, shapes: geo.shapes, pins: geo.pins, extent: geo.extent };
+  });
+  function unitLetter(n: number): string {
+    // KiCad unit naming: 1 -> A, 26 -> Z, 27 -> AA.
+    let s = '';
+    let v = n;
+    while (v > 0) {
+      const r = (v - 1) % 26;
+      s = String.fromCharCode(65 + r) + s;
+      v = Math.floor((v - 1) / 26);
+    }
+    return s || '?';
+  }
+  function unitLabel(u: { unit: number; name: string }): string {
+    return u.name ? `${unitLetter(u.unit)} · ${u.name}` : `Unit ${unitLetter(u.unit)}`;
+  }
   const panePlaced = $derived(placedFor(paneFootprint));
   const paneModels = $derived(paneFootprint?.models ?? []);
 
@@ -1057,7 +1090,7 @@
     if (detailKind === 'symbol') {
       const tabs: { id: string; label: string; count?: number }[] = [
         { id: 'props', label: 'Properties' },
-        { id: 'pins', label: 'Pins', count: paneSymbol?.pins.length },
+        { id: 'pins', label: 'Pins', count: paneSymbolRaw?.allPins?.length ?? paneSymbol?.pins.length },
       ];
       if (combo) tabs.push({ id: 'footprint', label: 'Footprint' });
       return tabs;
@@ -1372,7 +1405,7 @@
       else setMode('models');
     } else if (wantMode === 'checks' && isAll) {
       setMode('checks');
-    } else if (wantLib && (wantMode === 'footprints' || !wantMode)) {
+    } else if (wantLib && (wantMode === 'footprints' || wantMode === 'symbols' || !wantMode)) {
       const target = wantMode === 'footprints' ? 'footprints' : 'symbols';
       if (mode !== target) setMode(target, false);
       if (libsFor(target).some((l) => l.key === wantLib)) {
@@ -1408,6 +1441,9 @@
     )}
   {:else if kind === 'symbol' && mode !== 'symbols' && fpUsers}
     {@render statusBadge(fpUsers.users.length > 0, fpUsers.users.length ? `${fpUsers.users.length} using` : 'none')}
+  {/if}
+  {#if kind === 'symbol' && (paneUnits.length > 1 || paneSymbolRaw?.hasDemorgan)}
+    {@render unitPicker()}
   {:else if kind === '3d' && mode !== 'models' && paneFootprint}
     {@const okCount = paneModels.filter((m) => m.exists).length}
     {@render statusBadge(paneModels.length > 0 && okCount === paneModels.length, paneModels.length ? `${okCount}/${paneModels.length} ok` : 'no model')}
@@ -1416,6 +1452,39 @@
   {#if role === 'sec'}
     <button class="win-btn" onclick={() => promote(kind)} title="Make this the main window (or double-click the header)" aria-label="Swap to main"><Icon name="swap" size={13} /></button>
   {/if}
+{/snippet}
+
+{#snippet unitPicker()}
+  <span class="unit-picker" role="group" aria-label="Symbol unit">
+    {#if paneUnits.length > 1 && paneUnits.length <= 8}
+      {#each paneUnits as u (u.unit)}
+        <button
+          class="unit-btn"
+          class:active={symbolUnit === u.unit}
+          onclick={() => (symbolUnit = u.unit)}
+          title={unitLabel(u)}
+          aria-pressed={symbolUnit === u.unit}
+        >{unitLetter(u.unit)}</button>
+      {/each}
+    {:else if paneUnits.length > 8}
+      <button class="unit-btn" disabled={symbolUnit <= paneUnits[0].unit} onclick={() => (symbolUnit = Math.max(paneUnits[0].unit, symbolUnit - 1))} title="Previous unit" aria-label="Previous unit">‹</button>
+      <select class="unit-select" value={symbolUnit} onchange={(e) => (symbolUnit = Number((e.currentTarget as HTMLSelectElement).value))} aria-label="Unit">
+        {#each paneUnits as u (u.unit)}
+          <option value={u.unit}>{unitLabel(u)}</option>
+        {/each}
+      </select>
+      <button class="unit-btn" disabled={symbolUnit >= paneUnits[paneUnits.length - 1].unit} onclick={() => (symbolUnit = Math.min(paneUnits[paneUnits.length - 1].unit, symbolUnit + 1))} title="Next unit" aria-label="Next unit">›</button>
+    {/if}
+    {#if paneSymbolRaw?.hasDemorgan}
+      <button
+        class="unit-btn demorgan"
+        class:active={symbolDemorgan}
+        onclick={() => (symbolDemorgan = !symbolDemorgan)}
+        title="Alternate (De Morgan) body style"
+        aria-pressed={symbolDemorgan}
+      >DM</button>
+    {/if}
+  </span>
 {/snippet}
 
 {#snippet winBox(kind: WinKind, role: 'main' | 'sec')}
@@ -1527,14 +1596,23 @@
         {/each}
       </dl>
     {:else if detailTab === 'pins'}
+      {@const multi = paneUnits.length > 1}
+      {@const pinList = multi ? (paneSymbolRaw?.allPins ?? sym.pins) : sym.pins}
       <table class="lib-data-table">
-        <thead><tr><th>Pin</th><th>Name</th><th>Type</th></tr></thead>
+        <thead><tr><th>Pin</th><th>Name</th><th>Type</th>{#if multi}<th>Unit</th>{/if}</tr></thead>
         <tbody>
-          {#each sym.pins as pin (`${pin.number}:${pin.name}:${pin.x}:${pin.y}`)}
-            <tr>
+          {#each pinList as pin, i (`${i}:${pin.unit ?? ''}:${pin.number}:${pin.name}`)}
+            <tr class:unit-current={multi && pin.unit === symbolUnit}>
               <td class="mono">{pin.number || '—'}</td>
               <td>{#if pin.name}{@render kicadHtmlText(pin.name)}{:else}—{/if}</td>
               <td class="muted">{pin.kind}</td>
+              {#if multi}
+                <td>
+                  {#if pin.unit}
+                    <button class="lib-inline-link" onclick={() => (symbolUnit = pin.unit!)} title="Show this unit">{unitLetter(pin.unit)}</button>
+                  {:else}<span class="muted">all</span>{/if}
+                </td>
+              {/if}
             </tr>
           {/each}
         </tbody>
@@ -2924,6 +3002,51 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .unit-picker {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .unit-btn {
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--panel-2);
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .unit-btn:hover:not(:disabled) {
+    color: var(--text);
+  }
+  .unit-btn.active {
+    color: var(--accent-strong);
+    border-color: var(--accent-strong);
+    background: color-mix(in srgb, var(--accent-strong) 12%, var(--panel-2));
+  }
+  .unit-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .unit-btn.demorgan {
+    margin-left: 4px;
+  }
+  .unit-select {
+    height: 20px;
+    max-width: 150px;
+    padding: 0 18px 0 5px;
+    font-size: 10px;
+  }
+  tr.unit-current td {
+    background: color-mix(in srgb, var(--accent-strong) 6%, transparent);
   }
   .win-spacer {
     flex: 1 1 auto;
