@@ -10,7 +10,31 @@ from pathlib import Path
 from typing import Any
 
 from .connectivity import InstanceRef, build_connectivity
-from .schematic import SheetBlock, SheetFileData, parse_schematic_file
+from .schematic import PAPER_SIZES_MM, SheetBlock, SheetFileData, parse_schematic_file
+
+# Root sheet UUID used for board-only projects (no .kicad_sch next to the board).
+BOARD_ONLY_ROOT_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+def _empty_sheet(path: Path) -> SheetFileData:
+    """Placeholder root schematic for a project that only has a board."""
+    return SheetFileData(
+        path=path,
+        uuid=BOARD_ONLY_ROOT_UUID,
+        paper="A4",
+        paper_size=PAPER_SIZES_MM["A4"],
+        title_block={},
+        lib_symbols={},
+        symbols=[],
+        wires=[],
+        junctions=[],
+        labels=[],
+        sheets=[],
+        no_connects=[],
+        texts=[],
+        polylines=[],
+        raw=["kicad_sch"],
+    )
 
 
 @dataclass
@@ -113,14 +137,19 @@ class _ParsedProject:
 
 def _parse_project_structure(root_dir: Path) -> _ParsedProject:
     pro, sch, pcb = discover_files(root_dir)
+    board_only = sch is None
     if sch is None:
-        raise FileNotFoundError(f"No .kicad_sch found in {root_dir}")
+        if pcb is None:
+            raise FileNotFoundError(f"No .kicad_sch or .kicad_pcb found in {root_dir}")
+        # Board-only project: load with an empty placeholder schematic. The
+        # path does not exist on disk; it only names the (absent) root sheet.
+        sch = pcb.with_suffix(".kicad_sch")
     cache: dict[Path, SheetFileData] = {}
 
     def load_file(path: Path) -> SheetFileData:
         path = path.resolve()
         if path not in cache:
-            cache[path] = parse_schematic_file(path)
+            cache[path] = _empty_sheet(path) if board_only and path == sch.resolve() else parse_schematic_file(path)
         return cache[path]
 
     root_data = load_file(sch)
@@ -281,6 +310,7 @@ def project_summary(project: ProjectData) -> dict[str, Any]:
         "rev": project.rev,
         "kind": "kicad-project",
         "rootSch": project.root_sch.name,
+        "hasSchematic": project.root_sch.exists(),
         "board": project.board_file.name if project.board_file else None,
         "sheets": sheets_payload,
         "fileHashes": project.file_hashes,

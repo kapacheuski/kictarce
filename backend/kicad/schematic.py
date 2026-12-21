@@ -41,6 +41,11 @@ class LibPin:
     hidden: bool = False
     name_hidden: bool = False
     number_hidden: bool = False
+    # KiCad graphic pin shape: line, inverted, clock, inverted_clock,
+    # input_low, clock_low, output_low, edge_clock_high, non_logic.
+    shape: str = "line"
+    # Alternate pin functions: name -> (electrical type, graphic shape).
+    alternates: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -129,53 +134,8 @@ def _stroke(node: list) -> tuple[float, str]:
     return width, stype
 
 
-def _arc_points(
-    start: tuple[float, float],
-    mid: tuple[float, float],
-    end: tuple[float, float],
-    segments: int = 16,
-) -> list[tuple[float, float]]:
-    """Sample a KiCad 3-point arc into polyline points."""
-    x1, y1 = start
-    x2, y2 = mid
-    x3, y3 = end
-    d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
-    if abs(d) < 1e-12:
-        return [start, end]
-    ux = (
-        (x1 * x1 + y1 * y1) * (y2 - y3)
-        + (x2 * x2 + y2 * y2) * (y3 - y1)
-        + (x3 * x3 + y3 * y3) * (y1 - y2)
-    ) / d
-    uy = (
-        (x1 * x1 + y1 * y1) * (x3 - x2)
-        + (x2 * x2 + y2 * y2) * (x1 - x3)
-        + (x3 * x3 + y3 * y3) * (x2 - x1)
-    ) / d
-    r = math.hypot(x1 - ux, y1 - uy)
-    a1 = math.atan2(y1 - uy, x1 - ux)
-    a2 = math.atan2(y2 - uy, x2 - ux)
-    a3 = math.atan2(y3 - uy, x3 - ux)
-    # Determine direction so the sweep passes through the mid point.
-    def norm(a: float) -> float:
-        while a < 0:
-            a += 2 * math.pi
-        while a >= 2 * math.pi:
-            a -= 2 * math.pi
-        return a
-
-    ccw_2 = norm(a2 - a1)
-    ccw_3 = norm(a3 - a1)
-    clockwise = ccw_2 > ccw_3 and ccw_3 > 0
-    if clockwise:
-        sweep = -(2 * math.pi - ccw_3)
-    else:
-        sweep = ccw_3
-    pts: list[tuple[float, float]] = []
-    for i in range(segments + 1):
-        a = a1 + sweep * i / segments
-        pts.append((ux + r * math.cos(a), uy + r * math.sin(a)))
-    return pts
+# Kept under the historical name; pcb.py imports it from here.
+_arc_points = sx.arc_points
 
 
 def _parse_graphic(node: list) -> list[LibShape]:
@@ -257,7 +217,9 @@ def _parse_graphic(node: list) -> list[LibShape]:
         if at:
             x = sx.to_float(sx.atom(at, 1))
             y = sx.to_float(sx.atom(at, 2))
-            ang = sx.to_float(sx.atom(at, 3))
+            # Symbol-library graphic text stores its angle in tenths of a
+            # degree (unlike properties, pins and placed symbols).
+            ang = sx.to_float(sx.atom(at, 3)) / 10.0
         else:
             x = y = ang = 0.0
         shapes.append(
@@ -276,6 +238,9 @@ def _parse_graphic(node: list) -> list[LibShape]:
 
 def _parse_lib_pin(node: list) -> LibPin:
     kind = sx.atom(node, 1, "passive") or "passive"
+    shape = sx.atom(node, 2, "line") or "line"
+    if shape.startswith("(") or shape == "hide":
+        shape = "line"
     at = sx.child(node, "at")
     x = sx.to_float(sx.atom(at, 1))
     y = sx.to_float(sx.atom(at, 2))
@@ -288,6 +253,11 @@ def _parse_lib_pin(node: list) -> LibPin:
     hidden = sx.flag_value(node, "hide") or (bool(sx.child(node, "effects")) and sx.flag_value(sx.child(node, "effects"), "hide"))
     name_hidden = _parse_hidden(name_node) if name_node else False
     number_hidden = _parse_hidden(number_node) if number_node else False
+    alternates: dict[str, tuple[str, str]] = {}
+    for alt in sx.child_all(node, "alternate"):
+        alt_name = sx.atom(alt, 1, "") or ""
+        if alt_name:
+            alternates[alt_name] = (sx.atom(alt, 2, kind) or kind, sx.atom(alt, 3, shape) or shape)
     return LibPin(
         number=number,
         name=name,
@@ -299,6 +269,8 @@ def _parse_lib_pin(node: list) -> LibPin:
         hidden=hidden,
         name_hidden=name_hidden,
         number_hidden=number_hidden,
+        shape=shape,
+        alternates=alternates,
     )
 
 
@@ -366,6 +338,8 @@ class PlacedSymbol:
     properties: dict[str, dict[str, Any]]
     instances: dict[str, dict[str, Any]]  # path -> {reference, unit}
     raw: list
+    # Selected alternate pin function per pin number: (pin "1" (alternate "X")).
+    pin_alternates: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -440,6 +414,11 @@ class SheetFileData:
     texts: list[dict[str, Any]]
     polylines: list[dict[str, Any]]
     raw: list
+    # (bus_entry (at x y) (size dx dy)): {uuid, x, y, dx, dy, width}; the
+    # entry runs from (x, y) to (x + dx, y + dy).
+    bus_entries: list[dict[str, Any]] = field(default_factory=list)
+    # (bus_alias "NAME" (members "A" "B" ...)): NAME -> members.
+    bus_aliases: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _parse_placed_symbol(node: list) -> PlacedSymbol:
@@ -475,6 +454,12 @@ def _parse_placed_symbol(node: list) -> PlacedSymbol:
                 ref = sx.atom(sx.child(path_node, "reference"), 1, "") or ""
                 unit = int(sx.to_float(sx.atom(sx.child(path_node, "unit"), 1), 1))
                 instances[ipath] = {"reference": ref, "unit": unit}
+    pin_alternates: dict[str, str] = {}
+    for pin_node in sx.child_all(node, "pin"):
+        number = sx.atom(pin_node, 1, "") or ""
+        alt = sx.atom(sx.child(pin_node, "alternate"), 1, "") or ""
+        if number and alt:
+            pin_alternates[number] = alt
     return PlacedSymbol(
         uuid=sx.atom(sx.child(node, "uuid"), 1, "") or "",
         lib_id=sx.atom(sx.child(node, "lib_id"), 1, "") or "",
@@ -490,6 +475,7 @@ def _parse_placed_symbol(node: list) -> PlacedSymbol:
         properties=props,
         instances=instances,
         raw=node,
+        pin_alternates=pin_alternates,
     )
 
 
@@ -576,6 +562,67 @@ def _parse_sheet_block(node: list) -> SheetBlock:
     )
 
 
+def _parse_text_box(node: list) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    """Top-level schematic text_box -> (text item, border polyline or None)."""
+    uid = sx.atom(sx.child(node, "uuid"), 1, "") or ""
+    at = sx.child(node, "at")
+    size = sx.child(node, "size")
+    angle = 0.0
+    if at is not None:
+        x = sx.to_float(sx.atom(at, 1))
+        y = sx.to_float(sx.atom(at, 2))
+        angle = sx.to_float(sx.atom(at, 3))
+        w = sx.to_float(sx.atom(size, 1))
+        h = sx.to_float(sx.atom(size, 2))
+    else:
+        start = sx.child(node, "start")
+        end = sx.child(node, "end")
+        if not start or not end:
+            return None
+        x, y = sx.xy(start)
+        ex, ey = sx.xy(end)
+        w, h = ex - x, ey - y
+    if w < 0:
+        x, w = x + w, -w
+    if h < 0:
+        y, h = y + h, -h
+    font_size = _parse_font_size(node)
+    margins = sx.child(node, "margins")
+    margin_l = sx.to_float(sx.atom(margins, 1), font_size * 0.75) if margins else font_size * 0.75
+    margin_t = sx.to_float(sx.atom(margins, 2), font_size * 0.75) if margins else font_size * 0.75
+    vertical = abs(angle % 180 - 90) < 1e-6
+    if vertical:
+        # Vertical text reads bottom-to-top, starting at the bottom-left.
+        tx, ty = x + margin_t, y + h - margin_l
+    else:
+        tx, ty = x + margin_l, y + margin_t
+    justify = _parse_justify(node) or "left top"
+    if "top" not in justify and "bottom" not in justify:
+        justify = f"{justify} top".strip()
+    text_item = {
+        "uuid": uid,
+        "text": sx.atom(node, 1, "") or "",
+        "x": tx,
+        "y": ty,
+        "angle": angle,
+        "font_size": font_size,
+        "justify": justify,
+        "hidden": _parse_hidden(node),
+        "color": sx.child(node, "color"),
+    }
+    width, stype = _stroke(node)
+    border = None
+    if width >= 0 and stype != "none":
+        border = {
+            "uuid": f"{uid}:border" if uid else "",
+            "points": [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)],
+            "width": width,
+            "stroke_type": stype,
+            "fill": _fill_type(node),
+        }
+    return text_item, border
+
+
 def parse_schematic_file(path: Path) -> SheetFileData:
     text = path.read_text(encoding="utf-8")
     root = sx.parse_one(text)
@@ -592,6 +639,8 @@ def parse_schematic_file(path: Path) -> SheetFileData:
             paper_size = (float(paper_node[-2]), float(paper_node[-1]))
         except (ValueError, TypeError):
             pass
+    if paper_node and paper != "User" and "portrait" in paper_node[2:]:
+        paper_size = (paper_size[1], paper_size[0])
 
     title_block: dict[str, str] = {}
     tb = sx.child(root, "title_block")
@@ -620,6 +669,8 @@ def parse_schematic_file(path: Path) -> SheetFileData:
     no_connects: list[dict[str, Any]] = []
     texts: list[dict[str, Any]] = []
     polylines: list[dict[str, Any]] = []
+    bus_entries: list[dict[str, Any]] = []
+    bus_aliases: dict[str, list[str]] = {}
 
     for node in sx.children(root):
         key = node[0]
@@ -670,6 +721,34 @@ def parse_schematic_file(path: Path) -> SheetFileData:
                     "color": sx.child(node, "color"),
                 }
             )
+        elif key == "bus_entry":
+            at = sx.child(node, "at")
+            size = sx.child(node, "size")
+            width, _ = _stroke(node)
+            bus_entries.append(
+                {
+                    "uuid": sx.atom(sx.child(node, "uuid"), 1, "") or "",
+                    "x": sx.to_float(sx.atom(at, 1)),
+                    "y": sx.to_float(sx.atom(at, 2)),
+                    "dx": sx.to_float(sx.atom(size, 1)),
+                    "dy": sx.to_float(sx.atom(size, 2)),
+                    "width": width,
+                }
+            )
+        elif key == "bus_alias":
+            alias = sx.atom(node, 1, "") or ""
+            members_node = sx.child(node, "members")
+            if alias:
+                bus_aliases[alias] = (
+                    [str(m) for m in members_node[1:] if isinstance(m, str)] if members_node else []
+                )
+        elif key == "text_box":
+            box = _parse_text_box(node)
+            if box is not None:
+                text_item, border = box
+                texts.append(text_item)
+                if border is not None:
+                    polylines.append(border)
         elif key == "polyline":
             width, stype = _stroke(node)
             polylines.append(
@@ -714,6 +793,8 @@ def parse_schematic_file(path: Path) -> SheetFileData:
         texts=texts,
         polylines=polylines,
         raw=root,
+        bus_entries=bus_entries,
+        bus_aliases=bus_aliases,
     )
 
 

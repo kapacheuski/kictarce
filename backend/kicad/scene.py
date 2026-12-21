@@ -100,7 +100,6 @@ def _symbol_scene(
     add_points,
 ) -> list[dict[str, Any]]:
     symbols_out: list[dict[str, Any]] = []
-    net_defs = {n["id"]: n for n in project.connectivity["nets"]}
     for sym in inst_data.symbols:
         inst_info_sym = symbol_instance_info(sym, project.sheets[sheet_id].path)
         ref = inst_info_sym["reference"]
@@ -191,6 +190,15 @@ def _symbol_scene(
         for rec in inst_info.get("pin_records", {}).get(sym.uuid, []):
             net_pair = pin_nets.get(rec["number"])
             lib_pin = lib_pin_map.get(rec["number"])
+            pin_name = rec["name"]
+            pin_kind = rec["kind"]
+            pin_shape = lib_pin.shape if lib_pin else "line"
+            alt_name = sym.pin_alternates.get(rec["number"])
+            if alt_name:
+                pin_name = alt_name
+                alt = lib_pin.alternates.get(alt_name) if lib_pin else None
+                if alt:
+                    pin_kind, pin_shape = alt
             name_visible = True
             number_visible = True
             if lib is not None:
@@ -203,8 +211,9 @@ def _symbol_scene(
             pin_records_out.append(
                 {
                     "number": rec["number"],
-                    "name": rec["name"],
-                    "kind": rec["kind"],
+                    "name": pin_name,
+                    "kind": pin_kind,
+                    "shape": pin_shape,
                     "x": round(rec["x"], 4),
                     "y": round(rec["y"], 4),
                     "ex": round(rec["ex"], 4),
@@ -383,6 +392,21 @@ def build_schematic_scene(project: ProjectData, sheet_id: str | None = None) -> 
             }
         )
 
+    bus_entries_out = []
+    for be in data.bus_entries:
+        add(be["x"], be["y"])
+        add(be["x"] + be["dx"], be["y"] + be["dy"])
+        bus_entries_out.append(
+            {
+                "uuid": be.get("uuid", ""),
+                "x": be["x"],
+                "y": be["y"],
+                "dx": be["dx"],
+                "dy": be["dy"],
+                "width": be.get("width", 0.0),
+            }
+        )
+
     no_connects_out = []
     for nc in data.no_connects:
         add(nc["x"], nc["y"])
@@ -438,6 +462,7 @@ def build_schematic_scene(project: ProjectData, sheet_id: str | None = None) -> 
         "junctions": junctions_out,
         "sheets": sheets_out,
         "noConnects": no_connects_out,
+        "busEntries": bus_entries_out,
         "texts": texts_out,
         "polylines": polylines_out,
         "nets": net_definitions(project),

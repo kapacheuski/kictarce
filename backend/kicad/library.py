@@ -9,9 +9,13 @@ from typing import Any
 
 from . import sexpr as sx
 from .pcb import (
+    _adaptive_circle_points,
     _arc_pts_from_node,
-    _circle_points,
+    _bezier_points,
     _fill_enabled,
+    _pad_copper_polygons,
+    _parse_drill,
+    _round_poly,
     _parse_fp_graphic,
     _parse_font_size as _pcb_font_size,
     _parse_justify as _pcb_justify,
@@ -225,7 +229,13 @@ def library_index(project_dir: Path, roots: list[Path]) -> dict[str, Any]:
             continue
         path, fmt = target
         if fmt == "file":
-            count = len(_load_symbol_nodes_file(path))
+            # Parsing a whole .kicad_sym just to count symbols is expensive;
+            # cache the count per file (path, mtime, size).
+            count = _cache_get(
+                f"symcount:{path}",
+                _file_signature(path),
+                lambda path=path: len(_load_symbol_nodes_file(path)),
+            )
         else:
             count = len(list(path.glob("*.kicad_sym")))
         symbol_libraries.append(
@@ -594,7 +604,7 @@ def get_footprint_preview(
 
         for child in sx.children(root):
             kind = child[0]
-            if kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_text"):
+            if kind in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_text", "fp_curve", "fp_text_box"):
                 g_item, t_item, bbox_pts = _parse_fp_graphic(child, fp_obj["id"], fp_obj, g_idx)
                 g_idx += 1
                 if g_item:
@@ -615,9 +625,7 @@ def get_footprint_preview(
                     continue
                 pat = sx.child(child, "at")
                 p_layer = sx.atom(sx.child(child, "layer"), 1, layer) or layer
-                hidden = sx.flag_value(child, "hide") or (
-                    bool(sx.child(child, "effects")) and sx.flag_value(sx.child(child, "effects"), "hide")
-                )
+                hidden = _property_is_hidden(child)
                 tx = sx.to_float(sx.atom(pat, 1)) if pat else 0.0
                 ty = sx.to_float(sx.atom(pat, 2)) if pat else 0.0
                 ang = sx.to_float(sx.atom(pat, 3)) if pat else 0.0
@@ -652,19 +660,7 @@ def get_footprint_preview(
                     str(x) for x in (sx.child(child, "layers") or [])[1:] if isinstance(x, str)
                 ]
                 pad_layers = _expand_pad_layers(raw_layers) or [layer]
-                drill_node = sx.child(child, "drill")
-                drill = None
-                if drill_node:
-                    oval = sx.atom(drill_node, 1) == "oval"
-                    nums = [x for x in drill_node[1:] if isinstance(x, str) and x != "oval"]
-                    try:
-                        if oval and len(nums) >= 2:
-                            drill = {"w": float(nums[0]), "h": float(nums[1]), "oval": True}
-                        elif nums:
-                            d = float(nums[0])
-                            drill = {"w": d, "h": d, "oval": False}
-                    except ValueError:
-                        drill = None
+                drill, drill_offset = _parse_drill(sx.child(child, "drill"))
                 rr = sx.child(child, "roundrect_rratio")
                 ratio = sx.to_float(sx.atom(rr, 1), 0.25) if rr else 0.0
                 pad_obj = {
@@ -680,6 +676,11 @@ def get_footprint_preview(
                     "drill": drill,
                     "roundrectRatio": ratio,
                 }
+                polys = _pad_copper_polygons(child, shape, pw, ph, None, drill_offset)
+                if polys:
+                    pad_obj["polygons"] = [_round_poly(poly) for poly in polys]
+                    ext = max((max(abs(x), abs(y)) for poly in polys for x, y in poly), default=0.0)
+                    pw = ph = max(pw, ph, 2 * ext)
                 pads.append(pad_obj)
                 rad = math.radians(pang)
                 ca = abs(math.cos(rad))
@@ -689,7 +690,7 @@ def get_footprint_preview(
                 bbox_points.extend(
                     [(px - hw, py - hh), (px + hw, py + hh)]
                 )
-            elif kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly"):
+            elif kind in ("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve"):
                 layer_name = sx.atom(sx.child(child, "layer"), 1, "Edge.Cuts") or "Edge.Cuts"
                 width, stype = _parse_stroke(child)
                 uid = f"{fp_obj['id']}:g{g_idx}"
@@ -707,14 +708,16 @@ def get_footprint_preview(
                     c = sx.xy(sx.child(child, "center"))
                     e = sx.xy(sx.child(child, "end"))
                     r = math.hypot(e[0] - c[0], e[1] - c[1])
-                    pts = _circle_points(c[0], c[1], r)
+                    pts = _adaptive_circle_points(c[0], c[1], r)
                     fill = _fill_enabled(child)
                 elif kind == "gr_arc":
                     pts = _arc_pts_from_node(child)
+                elif kind == "gr_curve":
+                    pts = _bezier_points(_pts(child))
                 elif kind == "gr_poly":
                     local = _pts(child)
                     pts = local + ([local[0]] if local else [])
-                    fill = True
+                    fill = _fill_enabled(child)
                 if pts:
                     graphics.append(
                         {
