@@ -7,6 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { BoardModelResolution, PcbFootprint, PcbScene } from '../types';
 import { isCirclePad, padWorldFillPolys } from '../render/padGeometry';
 import { disposeObject, kicadPlacement, loadModelObject, type PlacedModel } from './modelScene';
+import type { StepBoard, StepInstance } from './stepExport';
 
 export interface BoardLoadProgress {
   /** Model instances placed so far / to place. */
@@ -267,6 +268,9 @@ export class BoardScene {
   private boardBox = new THREE.Box3();
   private thickness = 1.6;
   private holeMask: HoleMask | null = null;
+  private exportOutline: { loop: V2[]; holes: V2[][] }[] = [];
+  private boardColor = new THREE.Color(MASK_COLORS.green);
+  private modelJobs: { ref: string; url: string; format: PlacedModel['format']; fp: PcbFootprint; model: PlacedModel }[] = [];
   private down: { x: number; y: number } | null = null;
   onPick: ((ref: string | null, additive: boolean) => void) | null = null;
 
@@ -410,6 +414,8 @@ export class BoardScene {
     // them so zones and track ends do not cover drills.
     this.holeMask?.dispose();
     this.holeMask = makeHoleMask(holeLoopsAll, outers);
+    this.exportOutline = outers.map((o) => ({ loop: o.loop, holes: o.holes }));
+    this.boardColor = maskTop.clone();
 
     const fr4 = new THREE.MeshStandardMaterial({ color: 0x6b5a2e, roughness: 0.9, metalness: 0 });
     const maskMatTop = new THREE.MeshStandardMaterial({ color: maskTop, roughness: 0.45, metalness: 0.05 });
@@ -591,6 +597,7 @@ export class BoardScene {
       }
     }
     progress.total = jobs.length;
+    this.modelJobs = jobs;
     onProgress({ ...progress });
 
     // Load distinct files a few at a time, smallest share of work first: files
@@ -643,6 +650,40 @@ export class BoardScene {
     progress.done = true;
     push(true);
     this.render();
+  }
+
+  /** Inputs for a STEP export: board solid and the STEP-model placements. */
+  stepExportInputs(): { board: StepBoard; instances: (StepInstance & { url: string })[]; skipped: { ref: string; path: string }[] } {
+    const instances: (StepInstance & { url: string })[] = [];
+    const skipped: { ref: string; path: string }[] = [];
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    for (const j of this.modelJobs) {
+      if (j.format !== 'step') {
+        skipped.push({ ref: j.ref, path: j.model.name });
+        continue;
+      }
+      this.footprintMatrix(j.fp).multiply(kicadPlacement(j.model)).decompose(pos, quat, scl);
+      const x = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
+      const z = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
+      instances.push({
+        ref: j.ref,
+        key: j.url,
+        url: j.url,
+        // Viewer board top is z = 0; STEP (like KiCad) has the bottom at z = 0.
+        origin: [pos.x, pos.y, pos.z + this.thickness],
+        xAxis: [x.x, x.y, x.z],
+        zAxis: [z.x, z.y, z.z],
+      });
+    }
+    const c = { r: 0, g: 0, b: 0 };
+    this.boardColor.getRGB(c, THREE.SRGBColorSpace);
+    return {
+      board: { outers: this.exportOutline, thickness: this.thickness, color: [c.r, c.g, c.b] },
+      instances,
+      skipped,
+    };
   }
 
   // --- selection / picking -----------------------------------------------

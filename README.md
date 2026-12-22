@@ -362,7 +362,12 @@ The library explorer (`/library`) has two scopes:
     `KICAD_3DMODEL_DIR`; otherwise `/usr/share/kicad/{symbols,footprints,3dmodels}`
     when present. The same directories resolve `${KICADn_SYMBOL_DIR}`,
     `${KICADn_FOOTPRINT_DIR}` and `${KICADn_3DMODEL_DIR}` (n = 6…10) in
-    library tables and footprint model paths.
+    library tables and footprint model paths. When no local stock 3D
+    library exists, stock models (`${KICADn_3DMODEL_DIR}/<Lib>.3dshapes/…`)
+    are downloaded on first use from KiCad's `kicad-packages3D` repository
+    and cached in `<data>/cache/kicad-3d` (override with
+    `KICTARCE_STOCK_3D_CACHE`; `KICTARCE_STOCK_3D_URL` sets the raw-file base
+    URL, `off` disables downloads).
   - **Extra** — `KICTARCE_LIBRARY_DIRS`, a `:`-separated list of library roots;
     each may contain `symbols/`, `footprints/`, `packages3d/` or `3dmodels/`
     (or the library files directly).
@@ -564,12 +569,14 @@ The viewer runtime itself does not need `kicad-cli`.
 - KiCad 10 hop-over arcs, custom theme editor, per-net color pattern rules,
   ERC/DRC markers, measurement tool, live sheet insets, design variants and
   interactive assembly BOM remain planned P1 items.
-- Revision comparison, comments/threads, presence, 3D board view and embed mode
-  remain planned P2 items.
-- Library 3D models are viewable per model / footprint (library explorer); a
-  3D board view, Gerber/fab comparison and offline standalone build are not
-  started. Models embedded in footprints (`kicad-embed://`, zstd-compressed)
-  are listed but not rendered.
+- Revision comparison, comments/threads, presence and embed mode remain
+  planned P2 items.
+- 3D board view (**3D**, or split view with PCB over 3D): board outline with
+  pad holes, mask/silkscreen colours from the stackup, exposed copper, and the
+  footprints' STEP/VRML models. Silkscreen text is not drawn. Embedded models
+  (`kicad-embed://`) whose data is in the board are not decoded; name-only
+  references are looked up by file name in the 3D libraries. Gerber/fab
+  comparison and offline standalone build are not started.
 - Schematic connectivity covers the fixture and common real-world rules; exotic
   KiCad constructs (complex bus unfolding, alternate DeMorgan/multi-unit edge
   cases, hidden power-pin inheritance) should gain fixture coverage as they are

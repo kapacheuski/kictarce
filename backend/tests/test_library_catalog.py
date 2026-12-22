@@ -503,3 +503,47 @@ def test_board_models_resolution_fallbacks(libs):
     assert C.resolve_model_file(cat, alt["modelId"]).name == "p1.step"
     assert out["${UNDEFINED_3D}/nothing_here.step"]["status"] == "unresolved"
     assert out["kicad-embed://part.stp"]["modelId"] is None
+
+
+def test_board_models_stock_download_and_embedded_name(libs, monkeypatch, tmp_path):
+    import io
+    import urllib.error
+
+    from kicad import stock3d
+
+    stock3d._missing.clear()
+    monkeypatch.setenv("KICTARCE_STOCK_3D_URL", "https://example.invalid/raw/")
+    requested: list[str] = []
+
+    def fake_urlopen(req, timeout=0):
+        requested.append(req.full_url)
+        if req.full_url.endswith("Nope.step"):
+            raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, None)
+        return io.BytesIO(b"ISO-10303-21;")
+
+    monkeypatch.setattr(stock3d.urllib.request, "urlopen", fake_urlopen)
+    cat = _catalog(libs)
+    footprints = [
+        {"models": [{"path": "${KICAD8_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step"}]},
+        {"models": [{"path": "${KICAD10_3DMODEL_DIR}/X.3dshapes/Nope.step"}]},
+        # Name-only embedded model: found in the 3D library by file name.
+        {"models": [{"path": "kicad-embed://r.STEP"}]},
+    ]
+    out = C.resolve_board_models(cat, footprints, libs["project"].resolve())["models"]
+    stock = out["${KICAD8_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0805_2012Metric.step"]
+    assert stock["modelId"] == "kicad-stock:Resistor_SMD.3dshapes/R_0805_2012Metric.step" and stock["remote"]
+    assert out["kicad-embed://r.STEP"]["modelId"] == "uls:R.step"
+
+    path = C.resolve_model_file(cat, stock["modelId"])
+    assert path.read_bytes() == b"ISO-10303-21;" and path.is_relative_to(tmp_path)
+    C.resolve_model_file(cat, stock["modelId"])  # cached: no second download
+    assert requested == ["https://example.invalid/raw/Resistor_SMD.3dshapes/R_0805_2012Metric.step"]
+
+    with pytest.raises(FileNotFoundError):
+        C.resolve_model_file(cat, out["${KICAD10_3DMODEL_DIR}/X.3dshapes/Nope.step"]["modelId"])
+    with pytest.raises(FileNotFoundError):  # negative cache
+        C.resolve_model_file(cat, "kicad-stock:X.3dshapes/Nope.step")
+    assert len(requested) == 2
+    for bad in ("kicad-stock:../etc/passwd.step", "kicad-stock:Resistor_SMD.3dshapes/../../x.step", "kicad-stock:a/b/c.step", "kicad-stock:R.3dshapes/x.txt"):
+        with pytest.raises(PermissionError):
+            C.resolve_model_file(cat, bad)

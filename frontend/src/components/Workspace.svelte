@@ -7,6 +7,24 @@
   let secondaryEl: HTMLDivElement | undefined = $state();
   let dragging = $state<'' | 'main' | 'secondary'>('');
 
+  const split = $derived(app.viewMode === 'split');
+  const showSch = $derived(app.isPaneVisible('schematic'));
+  const showPcb = $derived(app.isPaneVisible('pcb'));
+  const show3d = $derived(app.isPaneVisible('3d'));
+  /** Main split: schematic | (PCB and/or 3D). */
+  const mainSplit = $derived(split && showSch && (showPcb || show3d));
+  /** PCB and 3D share the secondary area. */
+  const innerSplit = $derived(split && showPcb && show3d);
+  // With a schematic beside them PCB and 3D stack across the main direction
+  // (1 + 2); on their own they split along it like a normal two-pane split.
+  const innerAlongX = $derived(showSch ? app.splitOrientation === 'horizontal' : app.splitOrientation === 'vertical');
+
+  // The 3D view is mounted on first use and then kept (hidden) like the panes.
+  let board3dMounted = $state(false);
+  $effect(() => {
+    if (show3d) board3dMounted = true;
+  });
+
   function startDrag(e: PointerEvent, which: 'main' | 'secondary') {
     e.preventDefault();
     dragging = which;
@@ -18,12 +36,10 @@
       const el = which === 'main' ? workspaceEl : secondaryEl;
       if (!el) return;
       const rect = el.getBoundingClientRect();
-      // The secondary column splits across the main split direction.
-      const alongX = (app.splitOrientation === 'vertical') === (which === 'main');
+      const alongX = which === 'main' ? app.splitOrientation === 'vertical' : innerAlongX;
       const ratio = alongX ? (ev.clientX - rect.left) / rect.width : (ev.clientY - rect.top) / rect.height;
-      const clamped = Math.max(0.15, Math.min(0.85, ratio));
       if (which === 'main') app.divider = Math.max(0.22, Math.min(0.78, ratio));
-      else app.divider3d = clamped;
+      else app.divider3d = Math.max(0.15, Math.min(0.85, ratio));
     };
     const onUp = (ev: PointerEvent) => {
       dragging = '';
@@ -36,24 +52,12 @@
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   }
-
-  const split = $derived(app.viewMode === 'split');
-  /** 1 + 2 layout: schematic | (PCB over 3D). */
-  const split3d = $derived(split && app.split3d);
-  const show3d = $derived(app.viewMode === '3d' || split3d);
-  const showPcb = $derived(app.viewMode === 'pcb' || split);
-  // The 3D view is mounted on first use and then kept (hidden) like the panes.
-  let board3dMounted = $state(false);
-  $effect(() => {
-    if (show3d) board3dMounted = true;
-  });
-  const secondaryDir = $derived(app.splitOrientation === 'vertical' ? 'column' : 'row');
 </script>
 
 <div
   class="workspace"
-  class:split-vertical={split && app.splitOrientation === 'vertical'}
-  class:split-horizontal={split && app.splitOrientation === 'horizontal'}
+  class:split-vertical={app.splitOrientation === 'vertical'}
+  class:split-horizontal={app.splitOrientation === 'horizontal'}
   bind:this={workspaceEl}
 >
   <!--
@@ -63,16 +67,16 @@
   -->
   <div
     class="pane-wrap"
-    class:single={app.viewMode === 'schematic'}
-    class:left={split}
-    class:top={split}
-    class:pane-hidden={app.viewMode === 'pcb' || app.viewMode === '3d'}
+    class:single={!mainSplit}
+    class:left={mainSplit}
+    class:top={mainSplit}
+    class:pane-hidden={!showSch}
     class:active-pane={app.activePane === 'schematic'}
-    style={split ? `flex: 0 0 calc(${app.divider * 100}% - 4px)` : ''}
+    style={mainSplit ? `flex: 0 0 calc(${app.divider * 100}% - 4px)` : ''}
   >
     <CanvasPane kind="schematic" />
   </div>
-  {#if split}
+  {#if mainSplit}
     <div
       class="split-divider"
       class:dragging={dragging === 'main'}
@@ -87,31 +91,29 @@
   {/if}
   <div
     class="secondary"
-    class:pane-hidden={app.viewMode === 'schematic'}
-    class:split-vertical={secondaryDir === 'row'}
-    class:split-horizontal={secondaryDir === 'column'}
-    style:flex-direction={secondaryDir}
+    class:pane-hidden={!showPcb && !show3d}
+    class:split-vertical={innerAlongX}
+    class:split-horizontal={!innerAlongX}
+    style:flex-direction={innerAlongX ? 'row' : 'column'}
     bind:this={secondaryEl}
   >
     <div
       class="pane-wrap"
-      class:right={split && !split3d}
-      class:bottom={split && !split3d}
-      class:top={split3d && secondaryDir === 'column'}
-      class:left={split3d && secondaryDir === 'row'}
-      class:pane-fill={!split3d}
+      class:left={innerSplit && innerAlongX}
+      class:top={innerSplit && !innerAlongX}
+      class:pane-fill={!innerSplit}
       class:pane-hidden={!showPcb}
       class:active-pane={app.activePane === 'pcb'}
-      style={split3d ? `flex: 0 0 calc(${app.divider3d * 100}% - 4px)` : ''}
+      style={innerSplit ? `flex: 0 0 calc(${app.divider3d * 100}% - 4px)` : ''}
     >
       <CanvasPane kind="pcb" />
     </div>
-    {#if split3d}
+    {#if innerSplit}
       <div
         class="split-divider"
         class:dragging={dragging === 'secondary'}
         role="separator"
-        aria-orientation={secondaryDir === 'row' ? 'vertical' : 'horizontal'}
+        aria-orientation={innerAlongX ? 'vertical' : 'horizontal'}
         aria-label="Resize PCB and 3D panes"
         ondblclick={() => (app.divider3d = 0.5)}
         onpointerdown={(e) => startDrag(e, 'secondary')}

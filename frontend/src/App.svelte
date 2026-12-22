@@ -133,16 +133,16 @@
         app.commandOpen = true;
         break;
       case '1':
-        app.setViewMode('schematic');
+        app.togglePane('schematic');
         break;
       case '2':
-        app.setViewMode('split');
+        app.toggleSplit();
         break;
       case '3':
-        app.setViewMode('pcb');
+        app.togglePane('pcb');
         break;
       case '4':
-        app.toggle3d();
+        app.togglePane('3d');
         break;
       case 'f':
       case 'F':

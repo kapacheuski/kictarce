@@ -221,7 +221,17 @@
         </div>
       </div>
 
-      <div class="sub-group-title">Layer groups</div>
+      <div class="layer-groups-head">
+        <div class="sub-group-title">Layer groups</div>
+        {#if app.pcbAppearance.activeLayer}
+          <span class="focus-chip" title="Other layers are dimmed (strength: Dim slider in the toolbar)">
+            Focus: {app.pcbScene?.layers.find((l) => l.technicalName === app.pcbAppearance.activeLayer)?.name ?? app.pcbAppearance.activeLayer}
+          </span>
+          <button class="mini-btn focus-clear" onclick={() => app.clearActiveLayer()} title="Clear layer focus (stop dimming other layers)">
+            Clear
+          </button>
+        {/if}
+      </div>
       <div class="layer-groups">
         {#each groups as group (group.id)}
           {@const collapsed = !!app.pcbAppearance.collapsedGroups[group.id]}
@@ -277,7 +287,7 @@
                     <button
                       class="l-name"
                       onclick={() => app.activateLayer(layer.technicalName)}
-                      title={st.visible ? 'Bring layer to top' : 'Make visible and bring layer to top'}
+                      title={isActive ? 'Clear focus (click again)' : st.visible ? 'Focus layer: bring to top and dim the others' : 'Show and focus layer: bring to top and dim the others'}
                     >
                       <span class="plain">{layer.name}</span>
                       {#if layer.name !== layer.technicalName}
@@ -366,5 +376,26 @@
   }
   .pcb-header-toggle .panel-title {
     gap: 5px;
+  }
+  .layer-groups-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .focus-chip {
+    margin: 9px 0 5px auto;
+    font-size: 10px;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .focus-clear {
+    margin: 9px 0 5px;
+    height: 20px;
+    padding: 0 7px;
+    font-size: 10px;
   }
 </style>

@@ -126,7 +126,7 @@
   $effect(() => {
     // Synchronized split view: reveal selected/highlighted objects in the other pane.
     if (!initialized || !viewport) return;
-    if (!app.revealOther || app.viewMode !== 'split' || app.activePane === kind) return;
+    if (!app.revealOther || app.viewMode !== 'split' || app.activePane === kind || !app.isPaneVisible(kind)) return;
     const hl = app.highlighted;
     const refs = [...app.selectedRefs];
     const signature = JSON.stringify(hl.map((h) => [h.key, h.schId, h.pcbId])) + '|' + refs.join(',');
@@ -143,7 +143,7 @@
 
   /** Panes stay mounted while hidden; global shortcuts only act on visible ones. */
   function paneShown(): boolean {
-    return app.viewMode === 'split' || app.viewMode === kind;
+    return app.isPaneVisible(kind);
   }
 
   function handleFitAll() {

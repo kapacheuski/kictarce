@@ -300,6 +300,22 @@ input::placeholder {
   color: #fff;
   background: linear-gradient(180deg, #2479e4, #1769d1);
 }
+/* Split view: panes shown in the split are toggles (soft accent). */
+.view-switch button.pane-on {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.view-switch button:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.view-switch-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 2px;
+  background: var(--border);
+}
 
 .topbar-actions {
   display: flex;

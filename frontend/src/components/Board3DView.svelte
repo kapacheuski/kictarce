@@ -14,9 +14,62 @@
   let showComponents = $state(true);
   let showSilk = $state(true);
   let missingOpen = $state(false);
+  let exporting = $state('');
+  let exportNote = $state('');
+
+  async function exportStep() {
+    const s = scene;
+    if (!s || exporting) return;
+    exportNote = '';
+    exporting = 'Preparing STEP…';
+    try {
+      const { parseStepPart, writeStep } = await import('../lib/three/stepExport');
+      const { board, instances, skipped } = s.stepExportInputs();
+      const urls = [...new Set(instances.map((i) => i.url))];
+      const parts = new Map<string, import('../lib/three/stepExport').ParsedStepPart>();
+      const failed: string[] = [];
+      let done = 0;
+      const queue = [...urls];
+      const worker = async () => {
+        while (queue.length) {
+          const url = queue.shift()!;
+          try {
+            const res = await fetch(url, { credentials: 'same-origin' });
+            if (!res.ok) throw new Error(`${res.status}`);
+            const text = new TextDecoder('latin1').decode(await res.arrayBuffer());
+            parts.set(url, parseStepPart(text));
+          } catch {
+            failed.push(url);
+          }
+          done += 1;
+          exporting = `Collecting parts ${done}/${urls.length}…`;
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      exporting = 'Writing STEP…';
+      await new Promise((r) => setTimeout(r, 0));
+      const name = (app.pcbScene?.file || 'board').replace(/\.kicad_pcb$/i, '');
+      const placed = instances.filter((i) => parts.has(i.key));
+      const chunks = writeStep({ name, board, instances: placed, parts });
+      const blob = new Blob(chunks, { type: 'model/step' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${name}.step`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      const left = skipped.length + (instances.length - placed.length);
+      exportNote = `STEP: board + ${placed.length} parts` + (left ? ` · ${left} left out (VRML-only or unreadable)` : '');
+    } catch (err) {
+      exportNote = `STEP export failed: ${(err as Error).message}`;
+    } finally {
+      exporting = '';
+    }
+  }
   let abort: AbortController | null = null;
 
-  const shown = $derived(app.viewMode === '3d' || (app.viewMode === 'split' && app.split3d));
+  const shown = $derived(app.isPaneVisible('3d'));
 
   onMount(() => {
     let disposed = false;
@@ -151,6 +204,13 @@
     <button class="b3-btn" onclick={() => scene?.topView()} title="Top view">Top</button>
     <button class="b3-btn" onclick={() => scene?.bottomView()} title="Bottom view">Bottom</button>
     <button class="b3-btn" onclick={() => scene?.fit()} title="Fit to view (F)">Fit</button>
+    <span class="b3-sep"></span>
+    <button
+      class="b3-btn"
+      onclick={exportStep}
+      disabled={!scene || !app.pcbScene || !!exporting || !progress?.done}
+      title={progress?.done ? 'Download the board and its STEP part models as one STEP assembly' : 'Available when all models have loaded'}
+    >{exporting ? 'Exporting…' : 'STEP'}</button>
   </div>
   <div class="b3-canvas" bind:this={host}>
     {#if initError}
@@ -161,8 +221,14 @@
     {#if (resolving || (progress && !progress.done)) && !initError}
       <div class="b3-chip"><span class="b3-spinner"></span>{status || 'Loading…'}</div>
     {/if}
+    {#if exporting}
+      <div class="b3-chip"><span class="b3-spinner"></span>{exporting}</div>
+    {/if}
     {#if loadError}
       <div class="b3-errors">{loadError}</div>
+    {/if}
+    {#if exportNote && !exporting}
+      <button class="b3-note" onclick={() => (exportNote = '')} title="Dismiss">{exportNote}</button>
     {/if}
     {#if missingOpen && progress}
       <div class="b3-missing">
@@ -307,6 +373,20 @@
     background: color-mix(in srgb, var(--panel) 92%, transparent);
     color: var(--red);
     font-size: 10.5px;
+  }
+  .b3-btn:disabled {
+    opacity: 0.5;
+  }
+  .b3-note {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    color: var(--text-dim);
+    font-size: 10px;
   }
   .b3-missing {
     position: absolute;

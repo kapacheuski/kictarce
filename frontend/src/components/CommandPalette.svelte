@@ -32,10 +32,10 @@
       {
         id: 'cmd-view-split',
         category: 'Commands',
-        title: 'View: Synchronized split (schematic + PCB)',
+        title: 'View: Split on/off (panes toggled with 1 / 3 / 4)',
         sub: 'Shortcut 2',
         icon: 'split',
-        run: () => app.setViewMode('split'),
+        run: () => app.toggleSplit(),
       },
       {
         id: 'cmd-view-pcb',
@@ -44,6 +44,14 @@
         sub: 'Shortcut 3',
         icon: 'pcb',
         run: () => app.setViewMode('pcb'),
+      },
+      {
+        id: 'cmd-view-3d',
+        category: 'Commands',
+        title: 'View: 3D board',
+        sub: 'Shortcut 4',
+        icon: 'cube',
+        run: () => app.setViewMode('3d'),
       },
       {
         id: 'cmd-fit',

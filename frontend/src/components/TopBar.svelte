@@ -134,18 +134,23 @@
     <kbd>⌘K</kbd>
   </button>
 
-  <div class="view-switch" role="group" aria-label="View mode">
-    <button class:active={app.viewMode === 'schematic'} onclick={() => app.setViewMode('schematic')} title="Schematic only (1)">
-      <Icon name="schematic" size={13} /> Schematic
-    </button>
-    <button class:active={app.viewMode === 'split'} onclick={() => app.setViewMode('split')} title="Synchronized split view (2)">
+  <div class="view-switch" class:splitting={app.viewMode === 'split'} role="group" aria-label="View mode">
+    {#each [{ id: 'schematic', icon: 'schematic', label: 'Schematic', key: '1' }, { id: 'pcb', icon: 'pcb', label: 'PCB', key: '3' }, { id: '3d', icon: 'cube', label: '3D', key: '4' }] as const as v (v.id)}
+      {@const on = app.isPaneVisible(v.id)}
+      <button
+        class:active={on && app.viewMode !== 'split'}
+        class:pane-on={on && app.viewMode === 'split'}
+        aria-pressed={on}
+        onclick={() => app.togglePane(v.id)}
+        disabled={v.id !== 'schematic' && !!app.project && !app.project.board}
+        title={app.viewMode === 'split' ? `${on ? 'Remove' : 'Add'} ${v.label} ${on ? 'from' : 'to'} the split view (${v.key})` : `${v.label} only (${v.key})`}
+      >
+        <Icon name={v.icon} size={13} /> {v.label}
+      </button>
+    {/each}
+    <span class="view-switch-sep" aria-hidden="true"></span>
+    <button class:active={app.viewMode === 'split'} aria-pressed={app.viewMode === 'split'} onclick={() => app.toggleSplit()} title="Split view: show several panes side by side (2)">
       <Icon name="split" size={13} /> Split
-    </button>
-    <button class:active={app.viewMode === 'pcb'} onclick={() => app.setViewMode('pcb')} title="PCB only (3)">
-      <Icon name="pcb" size={13} /> PCB
-    </button>
-    <button class:active={app.viewMode === '3d' || (app.viewMode === 'split' && app.split3d)} onclick={() => app.toggle3d()} title={app.viewMode === 'split' ? 'Show the 3D board under the PCB (4)' : '3D board view (4)'} disabled={!!app.project && !app.project.board}>
-      <Icon name="cube" size={13} /> 3D
     </button>
   </div>
 

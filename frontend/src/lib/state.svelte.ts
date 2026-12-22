@@ -88,6 +88,9 @@ function loadUserPresets(): Record<string, SavedPreset> {
   return {};
 }
 
+export type ViewPane = 'schematic' | 'pcb' | '3d';
+const VIEW_PANES: ViewPane[] = ['schematic', 'pcb', '3d'];
+
 export class AppState {
   // project + data
   projects = $state.raw<ProjectDetail[]>([]);
@@ -119,8 +122,8 @@ export class AppState {
   activePane = $state<'schematic' | 'pcb'>('schematic');
   splitOrientation = $state<'vertical' | 'horizontal'>('vertical');
   divider = $state(0.5);
-  /** Split view: show the 3D board under the PCB (schematic | PCB / 3D). */
-  split3d = $state(false);
+  /** Panes shown in split view (canonical order schematic, pcb, 3d; 2–3 of them). */
+  splitPanes = $state<ViewPane[]>(['schematic', 'pcb']);
   divider3d = $state(0.5);
   sidebarLeft = $state(true);
   sidebarRight = $state(true);
@@ -355,7 +358,9 @@ export class AppState {
     if (urlView && ['schematic', 'split', 'pcb', '3d'].includes(urlView)) {
       this.viewMode = urlView as typeof this.viewMode;
     }
-    this.split3d = params.get('split3d') === '1';
+    const urlPanes = (params.get('panes') || '').split(',').filter((p): p is ViewPane => (VIEW_PANES as string[]).includes(p));
+    if (params.get('split3d') === '1') urlPanes.push('schematic', 'pcb', '3d');
+    if (new Set(urlPanes).size >= 2) this.splitPanes = VIEW_PANES.filter((p) => urlPanes.includes(p));
     try {
       const project = await fetchProject(projectId);
       if (seq !== this._loadSeq) return;
@@ -772,10 +777,17 @@ export class AppState {
     this.persistAppearance();
   }
 
-  /** Clicking a layer in the panel: make it visible and render it on top. */
+  /**
+   * Clicking a layer in the panel: make it visible, render it on top and dim
+   * the other layers. Clicking the focused layer again clears the focus.
+   */
   activateLayer(tech: string): void {
     const cur = this.pcbAppearance.layerStates[tech];
     if (!cur) return;
+    if (this.pcbAppearance.activeLayer === tech) {
+      this.clearActiveLayer();
+      return;
+    }
     this.pcbAppearance = {
       ...this.pcbAppearance,
       presetName: 'custom',
@@ -991,17 +1003,58 @@ export class AppState {
     if (this.viewMode === mode) return;
     this.viewMode = mode;
     if (mode !== 'split') this.activePane = mode === '3d' ? 'pcb' : mode;
+    else this.fixActivePane();
     this.syncUrl();
   }
 
-  /** 3D button: in split view toggles the 3D pane under the PCB, otherwise 3D only. */
-  toggle3d(): void {
-    if (this.viewMode === 'split') {
-      this.split3d = !this.split3d;
-      this.syncUrl();
+  /** Whether a pane is on screen in the current view mode. */
+  isPaneVisible(pane: ViewPane): boolean {
+    return this.viewMode === 'split' ? this.splitPanes.includes(pane) : this.viewMode === pane;
+  }
+
+  /** Keep the active (sidebar/shortcut) pane on a visible 2D pane. */
+  private fixActivePane(): void {
+    if (this.isPaneVisible(this.activePane)) return;
+    this.activePane = this.isPaneVisible('schematic') ? 'schematic' : 'pcb';
+  }
+
+  /**
+   * Schematic / PCB / 3D buttons: outside split they pick a single view; in
+   * split view they add or remove that pane (leaving split when one remains).
+   */
+  togglePane(pane: ViewPane): void {
+    if (this.viewMode !== 'split') {
+      this.setViewMode(pane);
       return;
     }
-    this.setViewMode('3d');
+    if (this.splitPanes.includes(pane)) {
+      const rest = this.splitPanes.filter((p) => p !== pane);
+      if (rest.length < 2) {
+        // Keep the pair remembered for the next time split is turned on.
+        this.setViewMode(rest[0] ?? 'schematic');
+        return;
+      }
+      this.splitPanes = rest;
+    } else {
+      this.splitPanes = VIEW_PANES.filter((p) => p === pane || this.splitPanes.includes(p));
+    }
+    this.fixActivePane();
+    this.syncUrl();
+  }
+
+  /** Split button: turn split on (remembered panes + current view) or off. */
+  toggleSplit(): void {
+    if (this.viewMode === 'split') {
+      const keep: ViewPane = this.splitPanes.includes(this.activePane) ? this.activePane : this.splitPanes[0];
+      this.setViewMode(keep);
+      return;
+    }
+    const current = this.viewMode as ViewPane;
+    if (!this.splitPanes.includes(current)) {
+      const panes = VIEW_PANES.filter((p) => p === current || this.splitPanes.includes(p));
+      this.splitPanes = panes;
+    }
+    this.setViewMode('split');
   }
 
   setSplitOrientation(o: 'vertical' | 'horizontal'): void {
@@ -1158,8 +1211,9 @@ export class AppState {
     const params = new URLSearchParams(window.location.search);
     if (this.projectId) params.set('project', this.projectId);
     params.set('view', this.viewMode);
-    if (this.viewMode === 'split' && this.split3d) params.set('split3d', '1');
-    else params.delete('split3d');
+    params.delete('split3d');
+    if (this.viewMode === 'split') params.set('panes', this.splitPanes.join(','));
+    else params.delete('panes');
     if (this.sheetId && this.schScene) params.set('sheet', this.sheetId);
     else params.delete('sheet');
     const themeParam = params.get('theme');

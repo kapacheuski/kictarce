@@ -26,6 +26,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
 from . import library as L
+from . import stock3d
+
+# Model-id key of stock KiCad models fetched on demand (see stock3d).
+STOCK_KEY = "kicad-stock"
 
 MODEL_EXTS = (".step", ".stp", ".wrl", ".wrz")
 _MODEL_FORMATS = {".step": "step", ".stp": "step", ".wrl": "wrl", ".wrz": "wrz"}
@@ -587,6 +591,26 @@ def resolve_model_refs(
     for ref in refs:
         res = _resolve_model_path(catalog, ref["path"], variables, project_dir, embedded or [])
         resolved_path: Path | None = res["path"]
+        stock_rel = stock3d.stock_relpath(ref["path"]) if res["status"] != "ok" else None
+        if stock_rel and stock3d.enabled():
+            out.append(
+                {
+                    "path": ref["path"],
+                    "resolved": f"KiCad 3D library (download)/{stock_rel}",
+                    "exists": True,
+                    "status": "ok",
+                    "unresolved": [],
+                    "format": model_format(ref["path"]),
+                    "offset": ref.get("offset", [0.0, 0.0, 0.0]),
+                    "scale": ref.get("scale", [1.0, 1.0, 1.0]),
+                    "rotate": ref.get("rotate", [0.0, 0.0, 0.0]),
+                    "hide": bool(ref.get("hide")),
+                    "opacity": ref.get("opacity", 1.0),
+                    "modelId": f"{STOCK_KEY}:{stock_rel}",
+                    "remote": True,
+                }
+            )
+            continue
         model_id = model_id_for(catalog, resolved_path) if resolved_path else None
         display = None
         if resolved_path is not None:
@@ -689,6 +713,8 @@ def _split_model_id(model_id: str) -> tuple[str, str]:
 def resolve_model_file(catalog: Catalog, model_id: str) -> Path:
     """Map an opaque model id to a file strictly inside a known 3D root."""
     key, rel = _split_model_id(model_id)
+    if key == STOCK_KEY:
+        return stock3d.fetch(rel)
     root = catalog.model_roots.get(key)
     if root is None:
         raise KeyError(model_id)
@@ -1426,6 +1452,17 @@ def _resolve_with_fallbacks(
     return res, False
 
 
+def _models_by_name(catalog: Catalog) -> dict[str, Path]:
+    """Case-folded file name -> model path over the browsable 3D roots."""
+    out: dict[str, Path] = {}
+    for root in catalog.model_roots.values():
+        if not root.browsable:
+            continue
+        for f in _walk_models(root):
+            out.setdefault(f["name"].casefold(), root.path / f["path"])
+    return out
+
+
 def resolve_board_models(catalog: Catalog, footprints: list[dict[str, Any]], project_dir: Path | None) -> dict[str, Any]:
     """Resolve every distinct 3D model path referenced by a board's footprints.
 
@@ -1435,12 +1472,25 @@ def resolve_board_models(catalog: Catalog, footprints: list[dict[str, Any]], pro
     """
     variables = L.library_variables(catalog.roots, project_dir)
     out: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, Path] | None = None
     for fp in footprints:
         for ref in fp.get("models") or []:
             raw = ref.get("path") or ""
             if not raw or raw in out:
                 continue
             res, substituted = _resolve_with_fallbacks(catalog, raw, variables, project_dir)
+            if res["status"] != "ok" and raw.startswith(L.EMBED_PREFIX):
+                # KiCad keeps only the name/checksum of library-embedded models
+                # in the board: look the file up by name in the 3D libraries.
+                if by_name is None:
+                    by_name = _models_by_name(catalog)
+                found = by_name.get(raw[len(L.EMBED_PREFIX):].casefold())
+                if found is not None:
+                    res, substituted = {"status": "ok", "unresolved": [], "path": found}, True
+            stock_rel = stock3d.stock_relpath(raw) if res["status"] != "ok" else None
+            if stock_rel and stock3d.enabled():
+                out[raw] = {"status": "ok", "modelId": f"{STOCK_KEY}:{stock_rel}", "format": model_format(stock_rel), "remote": True}
+                continue
             path: Path | None = res["path"]
             model_id = model_id_for(catalog, path) if path is not None else None
             entry: dict[str, Any] = {

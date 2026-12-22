@@ -2162,6 +2162,7 @@ export class SceneViewport {
     return [
       appearance.activeSide,
       appearance.activeLayer || '',
+      appearance.activeLayer ? String(this.lastState?.dimStrength ?? 0.66) : '',
       appearance.zoneMode,
       appearance.highContrast ? 1 : 0,
       `${o.tracks},${o.vias},${o.pads},${o.zones}`,
@@ -3541,7 +3542,13 @@ export class SceneViewport {
       if (!isVisible) continue;
       const opposite = (activeSide === 'top' && tech.startsWith('B.')) || (activeSide === 'bottom' && tech.startsWith('F.'));
       const hcMul = appearance.highContrast && opposite ? 0.28 : 1;
-      node.container.alpha = clamp(ls.opacity, 0, 1) * hcMul;
+      // A layer focused in the layer panel: dim every other layer (board
+      // outline stays as a reference) by the toolbar's dim strength.
+      const focusMul =
+        appearance.activeLayer && tech !== appearance.activeLayer && tech !== 'Edge.Cuts'
+          ? Math.max(0.06, 1 - clamp(this.lastState?.dimStrength ?? 0.66, 0, 0.95))
+          : 1;
+      node.container.alpha = clamp(ls.opacity, 0, 1) * hcMul * focusMul;
       node.zones.visible = appearance.zoneMode !== 'hidden';
       node.zones.alpha = appearance.zoneMode === 'outline' ? Math.max(0.65, appearance.objectOpacity.zones) : appearance.objectOpacity.zones;
       node.tracks.alpha = appearance.objectOpacity.tracks;
