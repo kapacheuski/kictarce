@@ -1431,6 +1431,18 @@ export class AppState {
   }
 
   /** Select one component or a whole group of components (primary is shown in Inspector). */
+  /** Shift-click: add a component to the selection, or remove it if already selected. */
+  toggleRefSelection(ref: string): void {
+    if (!ref) return;
+    const current = this.selectedRefs;
+    if (current.includes(ref)) {
+      this.selectRefs(current.filter((r) => r !== ref));
+      return;
+    }
+    // Keep the existing primary (inspector) and append the new one.
+    this.selectRefs([...current, ref], current[0] || ref);
+  }
+
   selectRefs(refs: string[], primary?: string): void {
     const unique = [...new Set(refs.filter(Boolean))];
     if (!unique.length) {
@@ -1495,11 +1507,13 @@ export class AppState {
       return;
     }
     if (hit.kind === 'symbol' && hit.symbol) {
-      this.selectSymbol(hit.symbol);
+      if (additive && hit.symbol.ref) this.toggleRefSelection(hit.symbol.ref);
+      else this.selectSymbol(hit.symbol);
       return;
     }
     if (hit.kind === 'text' && hit.ref) {
-      this.selectFootprintByRef(hit.ref);
+      if (additive) this.toggleRefSelection(hit.ref);
+      else this.selectFootprintByRef(hit.ref);
       return;
     }
     if (hit.kind === 'sheetpin' && hit.netId == null && hit.target) {
@@ -1507,7 +1521,11 @@ export class AppState {
       return;
     }
     if (this.probeMode === 'component' && hit.ref) {
-      if (!additive) this.clearHighlights();
+      if (additive) {
+        this.toggleRefSelection(hit.ref);
+        return;
+      }
+      this.clearHighlights();
       if (hit.symbol) this.selectSymbol(hit.symbol);
       else this.selectFootprintByRef(hit.ref);
       return;
@@ -1539,13 +1557,21 @@ export class AppState {
     }
     if (hit.kind === 'text') {
       if (hit.ref) {
-        if (this.probeMode === 'component' && !additive) this.clearHighlights();
+        if (additive) {
+          this.toggleRefSelection(hit.ref);
+          return;
+        }
+        if (this.probeMode === 'component') this.clearHighlights();
         this.selectFootprintByRef(hit.ref);
       }
       return;
     }
     if (this.probeMode === 'component' && hit.ref) {
-      if (!additive) this.clearHighlights();
+      if (additive) {
+        this.toggleRefSelection(hit.ref);
+        return;
+      }
+      this.clearHighlights();
       this.selectFootprintByRef(hit.ref);
       this.selectedRef = hit.ref;
       return;
@@ -1554,8 +1580,12 @@ export class AppState {
       if (hit.netId != null || hit.netName) {
         this.togglePcbNet(hit.netId ?? null, hit.netName ?? null, additive);
         this.selectNet('pcb', hit.netId ?? null, hit.netName ?? null, hit.ref);
+        if (!additive) this.selectedRef = hit.ref;
+      } else if (additive) {
+        this.toggleRefSelection(hit.ref);
+      } else {
+        this.selectedRef = hit.ref;
       }
-      this.selectedRef = hit.ref;
       return;
     }
     if (hit.netId != null || hit.netName) {

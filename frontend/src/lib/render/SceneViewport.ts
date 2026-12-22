@@ -2222,7 +2222,7 @@ export class SceneViewport {
     const filters = f
       ? `${f.references ? 1 : 0}${f.values ? 1 : 0}${f.footprintText ? 1 : 0}${f.hiddenText ? 1 : 0}`
       : '';
-    return `${refs}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${app?.activeSide || ''}|${app?.activeLayer || ''}|${this.pcbLayerVisibilitySig(state, true)}|${filters}`;
+    return `${refs}|${hasHl ? 1 : 0}|${state.resolvedTheme}|${app?.activeSide || ''}|${effectivePcbMirror(app) ? 'm' : ''}|${app?.activeLayer || ''}|${this.pcbLayerVisibilitySig(state, true)}|${filters}`;
   }
 
   /** Release every per-scene index so an old board/sheet can be collected. */
@@ -4224,8 +4224,18 @@ export class SceneViewport {
         continue;
       }
       t.scale.set(fit * TEXT_SIZE_RATIO, fit * TEXT_SIZE_RATIO);
-      t.position.set(pad.x, pad.y);
-      overlayTexts.addChild(t);
+      if (this.camera.flipX) {
+        // Mirrored (bottom) view: un-mirror the label so it stays readable.
+        const wrap = new Container();
+        wrap.position.set(pad.x, pad.y);
+        wrap.scale.x = -1;
+        t.rotation = -rotation;
+        wrap.addChild(t);
+        overlayTexts.addChild(wrap);
+      } else {
+        t.position.set(pad.x, pad.y);
+        overlayTexts.addChild(t);
+      }
     }
   }
 

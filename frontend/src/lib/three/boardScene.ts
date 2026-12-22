@@ -266,8 +266,9 @@ export class BoardScene {
   private modelCache = new Map<string, Promise<{ object: THREE.Object3D; triangles: number }>>();
   private boardBox = new THREE.Box3();
   private thickness = 1.6;
+  private holeMask: HoleMask | null = null;
   private down: { x: number; y: number } | null = null;
-  onPick: ((ref: string | null) => void) | null = null;
+  onPick: ((ref: string | null, additive: boolean) => void) | null = null;
 
   constructor(private container: HTMLElement, dark: boolean) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
@@ -378,8 +379,8 @@ export class BoardScene {
       outers = [{ loop, holes: [], box: bbox(loop) }];
     }
 
-    // Drill holes: plated/non-plated pads, then vias (largest first so the cap
-    // keeps the visually important ones).
+    // Drill holes of pads (plated and non-plated). Vias are left closed: they
+    // are tented in most boards and would only add noise and triangulation cost.
     const holes: { x: number; y: number; loop: () => V2[]; size: number }[] = [];
     for (const pad of pcb.pads) {
       if (!pad.drill || pad.drill.w <= 0) continue;
@@ -394,19 +395,21 @@ export class BoardScene {
         loop: () => (oval ? slotLoop(x, y, d.w, d.h, pad.angle) : circleLoop(x, y, d.w / 2, d.w > 1 ? 24 : 12)),
       });
     }
-    for (const via of pcb.vias) {
-      if (via.drill <= 0) continue;
-      const x = via.x;
-      const y = -via.y;
-      holes.push({ x, y, size: via.drill, loop: () => circleLoop(x, y, via.drill / 2, 8) });
-    }
     holes.sort((a, b) => b.size - a.size);
+    const holeLoopsAll: V2[][] = [];
     for (const h of holes.slice(0, MAX_BOARD_HOLES)) {
       const outer = outers.find(
         (o) => h.x >= o.box[0] && h.x <= o.box[2] && h.y >= o.box[1] && h.y <= o.box[3] && pointInLoop(h.x, h.y, o.loop),
       );
-      outer?.holes.push(h.loop());
+      const loop = h.loop();
+      holeLoopsAll.push(loop);
+      outer?.holes.push(loop);
     }
+    // Surface layers (copper under mask, pads, silkscreen) are flat sheets
+    // drawn over the board; a hole mask texture punches the holes through
+    // them so zones and track ends do not cover drills.
+    this.holeMask?.dispose();
+    this.holeMask = makeHoleMask(holeLoopsAll, outers);
 
     const fr4 = new THREE.MeshStandardMaterial({ color: 0x6b5a2e, roughness: 0.9, metalness: 0 });
     const maskMatTop = new THREE.MeshStandardMaterial({ color: maskTop, roughness: 0.45, metalness: 0.05 });
@@ -447,7 +450,7 @@ export class BoardScene {
     this.addFlat(under.top, tint(maskTop), 1);
     this.addFlat(under.bottom, tint(maskBottom), 1);
 
-    // Exposed copper: pads and via annular rings (vias are tented in most
+    // Exposed copper: pads only (vias are tented in most
     // boards, so only pads count as exposed).
     const copper = { top: new FlatBuilder(eps * 2, true), bottom: new FlatBuilder(-t - eps * 2, false) };
     for (const pad of pcb.pads) {
@@ -492,6 +495,23 @@ export class BoardScene {
     this.addFlat(silk.top, silkTop, 3, 0, 0.7, this.silkGroup);
     this.addFlat(silk.bottom, silkBottom, 3, 0, 0.7, this.silkGroup);
 
+    // Copper barrels in round plated holes.
+    const barrels = pcb.pads.filter((p) => p.type === 'thru_hole' && p.drill && p.drill.w > 0 && (!p.drill.oval || Math.abs(p.drill.w - p.drill.h) < 1e-3));
+    if (barrels.length) {
+      const geom = new THREE.CylinderGeometry(1, 1, t, 20, 1, true);
+      geom.rotateX(Math.PI / 2);
+      const mat = new THREE.MeshStandardMaterial({ color: 0xc9a33a, metalness: 0.75, roughness: 0.35, side: THREE.DoubleSide });
+      const inst = new THREE.InstancedMesh(geom, mat, barrels.length);
+      const m = new THREE.Matrix4();
+      barrels.forEach((p, i) => {
+        const r = p.drill!.w / 2;
+        m.makeScale(r, r, 1).setPosition(p.x, -p.y, -t / 2);
+        inst.setMatrixAt(i, m);
+      });
+      inst.instanceMatrix.needsUpdate = true;
+      this.boardGroup.add(inst);
+    }
+
     this.boardGroup.updateMatrixWorld(true);
     this.boardBox = new THREE.Box3().setFromObject(this.boardGroup);
     this.render();
@@ -507,6 +527,7 @@ export class BoardScene {
       polygonOffsetFactor: -order,
       polygonOffsetUnits: -order * 4,
     });
+    if (this.holeMask) applyHoleMask(mat, this.holeMask);
     group.add(new THREE.Mesh(b.build(), mat));
   }
 
@@ -663,7 +684,7 @@ export class BoardScene {
     const hit = ray.intersectObjects(targets, true)[0];
     let obj: THREE.Object3D | null = hit?.object ?? null;
     while (obj && obj.userData.ref === undefined) obj = obj.parent;
-    this.onPick(obj ? (obj.userData.ref as string) : null);
+    this.onPick(obj ? (obj.userData.ref as string) : null, e.shiftKey || e.ctrlKey || e.metaKey);
   };
 
   // --- camera ----------------------------------------------------------------
@@ -730,6 +751,7 @@ export class BoardScene {
     this.clearModels();
     this.clearGroup(this.boardGroup);
     this.clearGroup(this.silkGroup);
+    this.holeMask?.dispose();
     this.renderer.dispose();
     el.remove();
   }
@@ -774,4 +796,77 @@ function makeTransparent(obj: THREE.Object3D, opacity: number) {
     });
     mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
   });
+}
+
+// --- hole mask -----------------------------------------------------------------
+
+interface HoleMask {
+  texture: THREE.CanvasTexture;
+  /** x0, y0, width, height of the textured area in board mm (Y up). */
+  rect: THREE.Vector4;
+  dispose(): void;
+}
+
+/** White canvas over the board with the drill holes painted black. */
+function makeHoleMask(holes: V2[][], outers: Outer[]): HoleMask | null {
+  if (!holes.length || !outers.length) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const o of outers) {
+    x0 = Math.min(x0, o.box[0]);
+    y0 = Math.min(y0, o.box[1]);
+    x1 = Math.max(x1, o.box[2]);
+    y1 = Math.max(y1, o.box[3]);
+  }
+  const pad = 1;
+  x0 -= pad;
+  y0 -= pad;
+  x1 += pad;
+  y1 += pad;
+  const w = x1 - x0;
+  const h = y1 - y0;
+  // ~40 px/mm keeps 0.3 mm drills crisp; capped to a 4096 px texture.
+  const pxPerMm = Math.max(4, Math.min(40, 4096 / Math.max(w, h)));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(w * pxPerMm));
+  canvas.height = Math.max(1, Math.ceil(h * pxPerMm));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  for (const loop of holes) {
+    loop.forEach(([x, y], i) => {
+      const px = (x - x0) * pxPerMm;
+      const py = (y1 - y) * pxPerMm;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+  }
+  ctx.fill('nonzero');
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  return { texture, rect: new THREE.Vector4(x0, y0, w, h), dispose: () => texture.dispose() };
+}
+
+/** Discard fragments of a flat (identity-transform) layer that fall in a hole. */
+function applyHoleMask(mat: THREE.MeshStandardMaterial, mask: HoleMask) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.holeMap = { value: mask.texture };
+    shader.uniforms.holeRect = { value: mask.rect };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vHoleXY;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHoleXY = position.xy;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D holeMap;\nuniform vec4 holeRect;\nvarying vec2 vHoleXY;')
+      .replace(
+        '#include <clipping_planes_fragment>',
+        '#include <clipping_planes_fragment>\nvec2 holeUv = (vHoleXY - holeRect.xy) / holeRect.zw;\nif (holeUv.x >= 0.0 && holeUv.x <= 1.0 && holeUv.y >= 0.0 && holeUv.y <= 1.0 && texture2D(holeMap, holeUv).r < 0.5) discard;',
+      );
+  };
+  mat.customProgramCacheKey = () => 'kv-hole-mask';
 }

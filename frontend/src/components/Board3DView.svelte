@@ -25,8 +25,10 @@
         if (disposed || !host) return;
         try {
           const s = new BoardScene(host, app.resolvedTheme === 'dark');
-          s.onPick = (ref) => {
-            if (ref) app.selectFootprintByRef(ref);
+          s.onPick = (ref, additive) => {
+            if (ref && additive) app.toggleRefSelection(ref);
+            else if (ref) app.selectFootprintByRef(ref);
+            else if (!additive && app.selectedRefs.length) app.selectRefs([]);
           };
           scene = s;
         } catch (err) {
@@ -184,7 +186,7 @@
         {/if}
       </div>
     {/if}
-    <div class="b3-hint">Drag to orbit · right-drag / two fingers to pan · wheel / pinch to zoom · click a part to select</div>
+    <div class="b3-hint">Drag to orbit · right-drag / two fingers to pan · wheel / pinch to zoom · click a part to select · Shift-click to add</div>
   </div>
 </div>
 
