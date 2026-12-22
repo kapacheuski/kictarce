@@ -988,6 +988,11 @@ export class SceneViewport {
   // Overlay split: net highlight and selection rebuild independently.
   private highlightRoot = new Container();
   private selectionRoot = new Container();
+  /** Dashed PCB selection boxes, redrawn on zoom so dashes keep their screen size. */
+  private selBoxGfx: Graphics | null = null;
+  private selBoxes: { x: number; y: number; w: number; h: number }[] = [];
+  private selBoxColor = 0;
+  private selBoxScale = 0;
   private highlightSig = '';
   private selectionSig = '';
   // Cached container rect for pointer → local conversion.
@@ -2281,6 +2286,7 @@ export class SceneViewport {
     this.callbacks.onCamera(this.camera.scale, this.camera.zoomPercent());
     this.requestRender();
     if (this.rulerActive) this.updateRulerOverlay();
+    if (this.selBoxGfx && this.camera.scale !== this.selBoxScale) this.drawSelectionBoxes();
     if (this.kind === 'pcb' && this.initialized && this.scene) {
       this.scheduleTrackLabels();
       if (this.lastState?.highlighted?.length) this.scheduleOverlayLabels();
@@ -2575,7 +2581,27 @@ export class SceneViewport {
     }
   }
 
+  /** Dashes 6 px / gaps 4 px / 1 px line on screen, whatever the zoom. */
+  private drawSelectionBoxes(): void {
+    const g = this.selBoxGfx;
+    if (!g || g.destroyed) return;
+    const px = 1 / Math.max(1e-6, this.camera.scale);
+    this.selBoxScale = this.camera.scale;
+    g.clear();
+    for (const b of this.selBoxes) {
+      strokeDashedLoop(g, roundRectPoints(b.x, b.y, b.w, b.h, 0.08, 3), 6 * px, 4 * px, {
+        width: px,
+        color: this.selBoxColor,
+        alpha: 1,
+      });
+    }
+  }
+
   private clearRoot(root: Container): void {
+    if (root === this.selectionRoot) {
+      this.selBoxGfx = null;
+      this.selBoxes = [];
+    }
     const children = [...root.children];
     root.removeChildren();
     for (const child of children) {
@@ -4241,6 +4267,7 @@ export class SceneViewport {
     const overlayTexts = new Container();
     this.selectionRoot.addChild(overlay, overlayTexts);
     const hasHighlight = state.highlighted.some((h) => h.pcbId != null);
+    this.selBoxes = [];
     const selectedFootprints = selectedRefs
       .map((ref) => this.footprintByRef.get(ref))
       .filter((fp): fp is PcbFootprint => !!fp);
@@ -4393,14 +4420,14 @@ export class SceneViewport {
       }
       if (minx !== Infinity) {
         const pad = 0.12;
-        strokeDashedLoop(
-          overlay,
-          roundRectPoints(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.08, 3),
-          0.25,
-          0.15,
-          { width: 0.03, color, alpha: 1 },
-        );
+        this.selBoxes.push({ x: minx - pad, y: miny - pad, w: maxx - minx + 2 * pad, h: maxy - miny + 2 * pad });
       }
+    }
+    if (this.selBoxes.length) {
+      this.selBoxColor = color;
+      this.selBoxGfx = new Graphics();
+      this.selectionRoot.addChild(this.selBoxGfx);
+      this.drawSelectionBoxes();
     }
 
     // Show "pin number: connected net" inside every pad of the selected
