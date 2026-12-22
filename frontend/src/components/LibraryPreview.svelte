@@ -95,23 +95,69 @@
   function onWheel(e: WheelEvent) {
     e.preventDefault();
     const p = toUser(e.clientX, e.clientY);
-    zoomBy(e.deltaY > 0 ? 1.12 : 1 / 1.12, p.x, p.y);
+    // Scale by the scroll amount so trackpad pinch (ctrl+wheel, small deltas)
+    // zooms smoothly while a mouse wheel notch still gives ~12%.
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 800 : 1;
+    const delta = Math.max(-100, Math.min(100, e.deltaY * unit));
+    zoomBy(Math.exp(delta * (e.ctrlKey ? 0.01 : 0.0012)), p.x, p.y);
+  }
+
+  /** Active pointers (mouse or fingers) in client coordinates. */
+  const pointers = new Map<number, { x: number; y: number }>();
+  let pinchLast: { dist: number; mid: { x: number; y: number } } | null = null;
+
+  function pinchState(): { dist: number; mid: { x: number; y: number } } | null {
+    if (pointers.size < 2) return null;
+    const [a, b] = [...pointers.values()];
+    return {
+      dist: Math.hypot(a.x - b.x, a.y - b.y),
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+  }
+
+  function screenScale(): number {
+    if (!svgEl) return 1;
+    const rect = svgEl.getBoundingClientRect();
+    return Math.min(rect.width / view.w, rect.height / view.h) || 1;
   }
 
   function onPointerDown(e: PointerEvent) {
-    if (e.button !== 0 || !svgEl) return;
+    if ((e.pointerType === 'mouse' && e.button !== 0) || !svgEl) return;
     e.preventDefault();
-    dragging = true;
-    dragLast = { x: e.clientX, y: e.clientY };
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     try {
       svgEl.setPointerCapture(e.pointerId);
     } catch {}
+    if (pointers.size >= 2) {
+      pinchLast = pinchState();
+    } else {
+      dragLast = { x: e.clientX, y: e.clientY };
+    }
+    dragging = true;
   }
 
   function onPointerMove(e: PointerEvent) {
-    if (!dragging || !svgEl) return;
-    const rect = svgEl.getBoundingClientRect();
-    const scale = Math.min(rect.width / view.w, rect.height / view.h) || 1;
+    if (!pointers.has(e.pointerId) || !svgEl) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size >= 2) {
+      const next = pinchState();
+      if (!next || !pinchLast) {
+        pinchLast = next;
+        return;
+      }
+      // Zoom about the previous midpoint, then pan by how far the midpoint moved.
+      if (next.dist > 4 && pinchLast.dist > 4) {
+        const anchor = toUser(pinchLast.mid.x, pinchLast.mid.y);
+        zoomBy(pinchLast.dist / next.dist, anchor.x, anchor.y);
+      }
+      const scale = screenScale();
+      const dx = (next.mid.x - pinchLast.mid.x) / scale;
+      const dy = (next.mid.y - pinchLast.mid.y) / scale;
+      view = { ...view, x: view.x - dx, y: view.y - dy };
+      pinchLast = next;
+      return;
+    }
+    const scale = screenScale();
     const dx = (e.clientX - dragLast.x) / scale;
     const dy = (e.clientY - dragLast.y) / scale;
     dragLast = { x: e.clientX, y: e.clientY };
@@ -119,11 +165,36 @@
   }
 
   function onPointerUp(e: PointerEvent) {
-    dragging = false;
+    pointers.delete(e.pointerId);
     try {
       svgEl?.releasePointerCapture(e.pointerId);
     } catch {}
+    if (pointers.size >= 2) {
+      pinchLast = pinchState();
+    } else if (pointers.size === 1) {
+      // Lifting one finger of a pinch: continue as a pan from the remaining one
+      // without a jump.
+      pinchLast = null;
+      const [rest] = [...pointers.values()];
+      dragLast = { ...rest };
+    } else {
+      pinchLast = null;
+      dragging = false;
+    }
   }
+
+  onMount(() => {
+    // iOS Safari still fires its own page-zoom gesture despite touch-action.
+    const stop = (e: Event) => {
+      if (svgEl && e.target instanceof Node && svgEl.contains(e.target)) e.preventDefault();
+    };
+    document.addEventListener('gesturestart', stop);
+    document.addEventListener('gesturechange', stop);
+    return () => {
+      document.removeEventListener('gesturestart', stop);
+      document.removeEventListener('gesturechange', stop);
+    };
+  });
 
   function anchorH(justify: string): string {
     const j = (justify || '').toLowerCase();
@@ -220,9 +291,9 @@
       <span class="lib-preview-name">{kind === 'symbol' ? symbol?.name || '' : footprint?.name || ''}</span>
       <span class="lib-preview-spacer"></span>
     {/if}
-    <button class="lib-tool-btn" onclick={() => zoomBy(1 / 1.25)} title="Zoom out">−</button>
+    <button class="lib-tool-btn" onclick={() => zoomBy(1.25)} title="Zoom out">−</button>
     <span class="lib-zoom-readout">{zoomPct}%</span>
-    <button class="lib-tool-btn" onclick={() => zoomBy(1.25)} title="Zoom in">+</button>
+    <button class="lib-tool-btn" onclick={() => zoomBy(1 / 1.25)} title="Zoom in">+</button>
     <button class="lib-tool-btn wide" onclick={fit} title="Fit to view">Fit</button>
   </div>
   <div class="lib-preview-canvas">
