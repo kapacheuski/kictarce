@@ -54,6 +54,14 @@
         run: () => app.setViewMode('3d'),
       },
       {
+        id: 'cmd-box-select',
+        category: 'Commands',
+        title: 'Tool: Box select',
+        sub: 'Shortcut B · or Alt/Option-drag',
+        icon: 'select',
+        run: () => app.toggleBoxSelect(),
+      },
+      {
         id: 'cmd-fit',
         category: 'Commands',
         title: 'Fit active pane',

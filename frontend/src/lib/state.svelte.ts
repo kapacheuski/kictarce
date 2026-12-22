@@ -166,6 +166,8 @@ export class AppState {
   units = $state<'mm' | 'mil'>('mm');
   probeMode = $state<'net' | 'component'>('net');
   rulerMode = $state(false);
+  /** Box-select tool: a plain drag draws a selection rectangle instead of panning. */
+  boxSelectMode = $state(false);
   /** How much non-highlighted content is dimmed (veil opacity, 0..0.95). */
   dimStrength = $state(0.66);
 
@@ -1082,6 +1084,26 @@ export class AppState {
 
   toggleRuler(force?: boolean): void {
     this.rulerMode = typeof force === 'boolean' ? force : !this.rulerMode;
+    if (this.rulerMode) this.boxSelectMode = false;
+  }
+
+  toggleBoxSelect(force?: boolean): void {
+    this.boxSelectMode = typeof force === 'boolean' ? force : !this.boxSelectMode;
+    if (this.boxSelectMode) this.rulerMode = false;
+  }
+
+  /** Result of a box selection: replace the selection, or add to it (Shift). */
+  selectBoxRefs(refs: string[], additive: boolean): void {
+    if (additive) {
+      const current = this.selectedRefs;
+      const added = refs.filter((r) => !current.includes(r));
+      if (!added.length) return;
+      this.selectRefs([...current, ...added], current[0] || added[0]);
+    } else {
+      this.selectRefs(refs);
+    }
+    const n = this.selectedRefs.length;
+    if (n > 1) this.showToast(`${n} components selected`, 'info');
   }
 
   setDimStrength(value: number): void {

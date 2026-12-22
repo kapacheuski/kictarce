@@ -54,6 +54,8 @@ export interface ViewportState {
   selectedRefs?: string[];
   dimStrength: number;
   rulerActive: boolean;
+  /** Box-select tool on: a plain drag selects instead of panning. */
+  boxSelectActive?: boolean;
   units: 'mm' | 'mil';
   pcbAppearance?: PcbAppearance;
   schematicAppearance?: SchematicAppearance;
@@ -62,6 +64,8 @@ export interface ViewportState {
 
 export interface ViewportCallbacks {
   onClick(hit: HitResult | null, additive: boolean): void;
+  /** Components inside a dragged selection box (Alt-drag or box-select tool). */
+  onBoxSelect?(refs: string[], additive: boolean): void;
   onHover(
     hit: HitResult | null,
     world: { x: number; y: number },
@@ -717,6 +721,56 @@ function unitCircle(segments: number): number[] {
 }
 
 /** Flat polygon points for a circle, using a cached unit circle. */
+/** Closed rounded-rectangle outline as [x, y] points (corners sampled). */
+function roundRectPoints(x: number, y: number, w: number, h: number, r: number, seg = 4): [number, number][] {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  const out: [number, number][] = [];
+  const corners: [number, number, number][] = [
+    [x + w - r, y + r, -Math.PI / 2],
+    [x + w - r, y + h - r, 0],
+    [x + r, y + h - r, Math.PI / 2],
+    [x + r, y + r, Math.PI],
+  ];
+  for (const [cx, cy, a0] of corners) {
+    for (let i = 0; i <= seg; i++) {
+      const a = a0 + (i / seg) * (Math.PI / 2);
+      out.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  }
+  return out;
+}
+
+/** Stroke a closed polyline as dashes (Pixi has no native dash). */
+function strokeDashedLoop(
+  g: Graphics,
+  pts: [number, number][],
+  dash: number,
+  gap: number,
+  style: { width: number; color: number; alpha: number },
+): void {
+  const period = dash + gap;
+  let phase = 0; // distance travelled within the current period
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % pts.length];
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    if (len <= 0) continue;
+    let t = 0;
+    while (t < len) {
+      const inDash = phase < dash;
+      const step = Math.min(len - t, (inDash ? dash : period) - phase);
+      if (inDash) {
+        const a = t / len;
+        const b = (t + step) / len;
+        g.moveTo(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a).lineTo(x0 + (x1 - x0) * b, y0 + (y1 - y0) * b);
+      }
+      t += step;
+      phase = (phase + step) % period;
+    }
+  }
+  g.stroke({ ...style, cap: 'butt', join: 'miter' });
+}
+
 function circleFlat(cx: number, cy: number, r: number, segments = 16): number[] {
   const unit = unitCircle(segments);
   const out = new Array<number>(unit.length);
@@ -977,6 +1031,10 @@ export class SceneViewport {
   private rulerPoints: { x: number; y: number }[] = [];
   private rulerHover: { x: number; y: number } | null = null;
   private rulerActive = false;
+  private boxSelectActive = false;
+  private boxDrag: { pointerId: number; start: { x: number; y: number }; end: { x: number; y: number } } | null = null;
+  private boxEl: HTMLDivElement | null = null;
+  private pointerInside = false;
 
   private acquireLabelText(text: string, sizeMm: number, color: string, opts: TextOpts): Text {
     if (hasKicadMarkup(text)) return makeText(text, sizeMm, color, opts);
@@ -1655,6 +1713,10 @@ export class SceneViewport {
     this.destroyed = true;
     window.removeEventListener('resize', this.invalidateRect);
     window.removeEventListener('scroll', this.invalidateRect, true);
+    window.removeEventListener('keydown', this.onKeyDown, true);
+    window.removeEventListener('keyup', this.onKeyUp, true);
+    this.boxDrag = null;
+    this.boxEl = null;
     // Cached schematic sheets that are not attached to the stage.
     this.dropSchematicCache();
     if (this.resizeObserver) {
@@ -1711,6 +1773,9 @@ export class SceneViewport {
     this.container.addEventListener('pointercancel', this.onPointerUp);
     this.container.addEventListener('pointerleave', this.onPointerLeave);
     this.container.addEventListener('contextmenu', (e) => e.preventDefault());
+    this.container.addEventListener('pointerenter', this.onPointerEnter);
+    window.addEventListener('keydown', this.onKeyDown, true);
+    window.addEventListener('keyup', this.onKeyUp, true);
     window.addEventListener('resize', this.invalidateRect);
     // Capture phase: any scrolling ancestor can move the canvas.
     window.addEventListener('scroll', this.invalidateRect, true);
@@ -1751,11 +1816,21 @@ export class SceneViewport {
       this.container.setPointerCapture(e.pointerId);
     } catch {}
     if (this.pointers.size === 2) {
+      // A second finger turns a box drag into a pinch.
+      this.cancelBoxDrag();
       const pts = [...this.pointers.values()];
       this.pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
       this.pinchCenter = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
       this.dragPointer = null;
       this.dragMoved = true;
+      return;
+    }
+    if (e.button === 0 && this.pointers.size === 1 && !this.rulerActive && this.scene && (e.altKey || this.boxSelectActive)) {
+      e.preventDefault();
+      this.boxDrag = { pointerId: e.pointerId, start: p, end: p };
+      this.dragPointer = null;
+      this.pointerDownAt = performance.now();
+      this.container.style.cursor = 'crosshair';
       return;
     }
     if (e.button === 0 || e.button === 1) {
@@ -1790,6 +1865,11 @@ export class SceneViewport {
       this.pinchCenter = center;
       return;
     }
+    if (this.boxDrag && this.boxDrag.pointerId === e.pointerId) {
+      this.boxDrag.end = p;
+      this.updateBoxOverlay();
+      return;
+    }
     if (this.dragPointer === e.pointerId) {
       const dx = p.x - this.lastDrag.x;
       const dy = p.y - this.lastDrag.y;
@@ -1813,6 +1893,23 @@ export class SceneViewport {
       this.container.releasePointerCapture(e.pointerId);
     } catch {}
     if (this.pointers.size < 2) this.pinchDist = 0;
+    if (this.boxDrag && this.boxDrag.pointerId === e.pointerId) {
+      const box = this.boxDrag;
+      box.end = p;
+      this.cancelBoxDrag();
+      if (e.type === 'pointercancel') return;
+      const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+      if (Math.abs(box.end.x - box.start.x) < 4 && Math.abs(box.end.y - box.start.y) < 4) {
+        // No drag: behave like a click (Alt-click adds to the selection).
+        if (performance.now() - this.pointerDownAt < 700) {
+          const world = this.camera.screenToWorld(p.x, p.y, this.width, this.height);
+          this.callbacks.onClick(this.hitTest(world.x, world.y, true), additive || e.altKey);
+        }
+        return;
+      }
+      this.callbacks.onBoxSelect?.(this.refsInBox(box.start, box.end), additive);
+      return;
+    }
     if (wasDragging) {
       this.dragPointer = null;
       this.dragMoved = false;
@@ -1830,7 +1927,87 @@ export class SceneViewport {
     }
   };
 
+  private onPointerEnter = (): void => {
+    this.pointerInside = true;
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && this.boxDrag) {
+      e.stopPropagation();
+      this.cancelBoxDrag();
+      return;
+    }
+    // Alt-drag box select: stop Alt from focusing the browser menu bar.
+    if (e.key === 'Alt' && this.pointerInside) e.preventDefault();
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    if (e.key === 'Alt' && (this.pointerInside || this.boxDrag)) e.preventDefault();
+  };
+
+  private cancelBoxDrag(): void {
+    this.boxDrag = null;
+    if (this.boxEl) this.boxEl.style.display = 'none';
+    if (!this.destroyed) this.container.style.cursor = this.boxSelectActive ? 'crosshair' : 'grab';
+  }
+
+  /** Left-to-right drag: window (fully inside). Right-to-left: crossing (touching). */
+  private updateBoxOverlay(): void {
+    const box = this.boxDrag;
+    if (!box) return;
+    let el = this.boxEl;
+    if (!el || !el.isConnected) {
+      el = document.createElement('div');
+      el.className = 'box-select-rect';
+      el.style.cssText = 'position:absolute;pointer-events:none;z-index:5;box-sizing:border-box;';
+      this.container.appendChild(el);
+      this.boxEl = el;
+    }
+    const x = Math.min(box.start.x, box.end.x);
+    const y = Math.min(box.start.y, box.end.y);
+    const crossing = box.end.x < box.start.x;
+    el.style.display = 'block';
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    el.style.width = `${Math.abs(box.end.x - box.start.x)}px`;
+    el.style.height = `${Math.abs(box.end.y - box.start.y)}px`;
+    el.style.border = crossing ? '1.5px dashed rgba(74, 222, 128, 0.95)' : '1.5px solid rgba(96, 165, 250, 0.95)';
+    el.style.background = crossing ? 'rgba(74, 222, 128, 0.10)' : 'rgba(96, 165, 250, 0.10)';
+  }
+
+  /** Component references inside a screen-space box. */
+  private refsInBox(a: { x: number; y: number }, b: { x: number; y: number }): string[] {
+    const scene = this.scene;
+    if (!scene) return [];
+    const w0 = this.camera.screenToWorld(a.x, a.y, this.width, this.height);
+    const w1 = this.camera.screenToWorld(b.x, b.y, this.width, this.height);
+    const minx = Math.min(w0.x, w1.x);
+    const maxx = Math.max(w0.x, w1.x);
+    const miny = Math.min(w0.y, w1.y);
+    const maxy = Math.max(w0.y, w1.y);
+    const crossing = b.x < a.x;
+    const test = (r: { x: number; y: number; w: number; h: number }): boolean =>
+      crossing
+        ? r.x <= maxx && r.x + r.w >= minx && r.y <= maxy && r.y + r.h >= miny
+        : r.x >= minx && r.x + r.w <= maxx && r.y >= miny && r.y + r.h <= maxy;
+    const out = new Set<string>();
+    if (scene.kind === 'schematic') {
+      for (const sym of (scene as SchematicScene).symbols || []) {
+        if (!sym.ref || !sym.bbox || !isComponentSymbol(sym)) continue;
+        if (test(sym.bbox)) out.add(sym.ref);
+      }
+    } else {
+      for (const fp of (scene as PcbScene).footprints || []) {
+        if (!fp.ref || fp.ref.startsWith('#') || fp.ref.includes('*')) continue;
+        const r = fp.bbox ?? { x: fp.x, y: fp.y, w: 0, h: 0 };
+        if (test(r)) out.add(fp.ref);
+      }
+    }
+    return [...out];
+  }
+
   private onPointerLeave = (): void => {
+    this.pointerInside = false;
     this.cancelScheduledHover();
     if (this.dragPointer == null) {
       if (this.rulerActive) {
@@ -1873,7 +2050,7 @@ export class SceneViewport {
       return;
     }
     const hit = this.hitTest(world.x, world.y, false);
-    this.container.style.cursor = hit ? 'pointer' : 'grab';
+    this.container.style.cursor = this.boxSelectActive ? 'crosshair' : hit ? 'pointer' : 'grab';
     this.callbacks.onHover(hit, world, { x: sx, y: sy }, this.camera.scale);
   }
 
@@ -2282,6 +2459,7 @@ export class SceneViewport {
       this.container.style.background = state.theme.canvasBg;
       if (state.pcbAppearance) this.pcbAppearance = state.pcbAppearance;
       this.rulerActive = !!state.rulerActive;
+      this.boxSelectActive = !!state.boxSelectActive;
     }
     if (!scene) {
       // Remember where we were looking before dropping the scene.
@@ -2359,6 +2537,8 @@ export class SceneViewport {
     if (schematicChanged) this.schematicAppearanceSig = nextSchematicSig;
     const rulerWasActive = this.rulerActive;
     this.rulerActive = !!state.rulerActive;
+    this.boxSelectActive = !!state.boxSelectActive;
+    if (this.boxSelectActive && this.dragPointer == null && !this.boxDrag) this.container.style.cursor = 'crosshair';
     const rulerToggled = rulerWasActive !== this.rulerActive;
     if (!this.rulerActive && rulerWasActive) {
       this.rulerPoints = [];
@@ -4180,30 +4360,46 @@ export class SceneViewport {
       let miny = Infinity;
       let maxx = -Infinity;
       let maxy = -Infinity;
-      if (fp?.bbox) {
-        minx = fp.bbox.x;
-        miny = fp.bbox.y;
-        maxx = fp.bbox.x + fp.bbox.w;
-        maxy = fp.bbox.y + fp.bbox.h;
-      } else if (pads.length) {
-        for (const p of pads) {
-          const rad = padRadius(p);
+      // Hug the pads' real outlines; the footprint bbox (courtyard, silk,
+      // texts) is only a fallback for pad-less footprints.
+      for (const p of pads) {
+        if (isCirclePad(p)) {
+          const rad = Math.max(p.w, p.h) / 2;
           minx = Math.min(minx, p.x - rad);
           miny = Math.min(miny, p.y - rad);
           maxx = Math.max(maxx, p.x + rad);
           maxy = Math.max(maxy, p.y + rad);
+          continue;
         }
-      } else if (fp) {
+        for (const pts of padWorldFillPolys(p)) {
+          for (let i = 0; i + 1 < pts.length; i += 2) {
+            minx = Math.min(minx, pts[i]);
+            maxx = Math.max(maxx, pts[i]);
+            miny = Math.min(miny, pts[i + 1]);
+            maxy = Math.max(maxy, pts[i + 1]);
+          }
+        }
+      }
+      if (minx === Infinity && fp?.bbox) {
+        minx = fp.bbox.x;
+        miny = fp.bbox.y;
+        maxx = fp.bbox.x + fp.bbox.w;
+        maxy = fp.bbox.y + fp.bbox.h;
+      } else if (minx === Infinity && fp) {
         minx = fp.x - 2;
         miny = fp.y - 2;
         maxx = fp.x + 2;
         maxy = fp.y + 2;
       }
       if (minx !== Infinity) {
-        const pad = 0.35;
-        overlay
-          .roundRect(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.7)
-          .stroke({ width: 0.12, color, alpha: 1 });
+        const pad = 0.12;
+        strokeDashedLoop(
+          overlay,
+          roundRectPoints(minx - pad, miny - pad, maxx - minx + 2 * pad, maxy - miny + 2 * pad, 0.08, 3),
+          0.25,
+          0.15,
+          { width: 0.03, color, alpha: 1 },
+        );
       }
     }
 

@@ -43,6 +43,7 @@
     panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
     panels: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M3 12h18"/>',
     terminal: '<path d="m5 7 5 5-5 5M12 17h7"/>',
+    select: '<path d="M4 9V5a1 1 0 0 1 1-1h4M14 4h1M4 14v1M19 9v1M9 19h1"/><path d="m13 13 7.5 2.5-3.2 1.3-1.3 3.2L13 13Z"/>',
     ruler: '<path d="M3 17 17 3l4 4L7 21l-4-4Z"/><path d="m7 13 2 2M10 10l2 2M13 7l2 2"/>',
     user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
     users:

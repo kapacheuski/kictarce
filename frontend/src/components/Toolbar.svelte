@@ -69,9 +69,17 @@
     {:else}
       <span class="panel-note">
         <Icon name="info" size={12} />
-        Click a net or component to probe · Shift-click to add nets
+        Click a net or component to probe · Shift-click to add · Alt-drag to box-select
       </span>
     {/if}
+    <button
+      class="mini-btn"
+      class:active={app.boxSelectMode}
+      title="Box select: drag to select components (B). Alt/Option-drag works without the tool"
+      onclick={() => app.toggleBoxSelect()}
+    >
+      <Icon name="select" size={12} /> Select
+    </button>
     <button
       class="mini-btn"
       class:active={app.rulerMode}

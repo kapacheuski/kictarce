@@ -83,6 +83,7 @@
       selectedRefs: [...app.selectedRefs],
       dimStrength: app.dimStrength,
       rulerActive: app.rulerMode,
+      boxSelectActive: app.boxSelectMode,
       units: app.units,
       pcbAppearance: appearance
         ? {
@@ -281,6 +282,7 @@
         if (kind === 'schematic') app.handleSchematicHit(hit, additive);
         else app.handlePcbHit(hit, additive);
       },
+      onBoxSelect: (refs, additive) => app.selectBoxRefs(refs, additive),
       onHover: (hit, world, screen, scale) => {
         scheduleHoverPush({
           pane: kind,
@@ -358,6 +360,14 @@
           {boardView === 'top' ? 'Top' : boardView === 'bottom' ? 'Bottom' : 'Flip'}
         </button>
       {/if}
+      <button
+        class:active={app.boxSelectMode}
+        title="Box select: drag to select components (B). Alt/Option-drag works without the tool; Shift adds to the selection; drag right-to-left to include touching parts"
+        onclick={() => app.toggleBoxSelect()}
+      >
+        <Icon name="select" size={13} />
+        Select
+      </button>
       <button class:active={app.rulerMode} title="Ruler / measure distance (R)" onclick={() => app.toggleRuler()}>
         <Icon name="ruler" size={13} />
         Ruler

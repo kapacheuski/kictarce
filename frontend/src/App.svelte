@@ -30,6 +30,7 @@
     { keys: ['T'], label: 'Toggle dark / light theme' },
     { keys: ['P'], label: 'Switch probe type (net / component)' },
     { keys: ['R'], label: 'Toggle ruler / measure tool' },
+    { keys: ['B'], label: 'Toggle box select (or Alt/Option-drag)' },
     { keys: ['['], label: 'Previous schematic sheet' },
     { keys: [']'], label: 'Next schematic sheet' },
     { keys: ['Esc'], label: 'Clear highlight / selection / modal' },
@@ -95,6 +96,10 @@
       if (!typing) {
         if (app.rulerMode) {
           app.toggleRuler(false);
+          return;
+        }
+        if (app.boxSelectMode) {
+          app.toggleBoxSelect(false);
           return;
         }
         app.clearHighlights();
@@ -169,6 +174,10 @@
       case 'r':
       case 'R':
         app.toggleRuler();
+        break;
+      case 'b':
+      case 'B':
+        app.toggleBoxSelect();
         break;
       case '[':
         moveSheet(-1);
