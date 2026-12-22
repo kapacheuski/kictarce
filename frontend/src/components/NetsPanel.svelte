@@ -230,7 +230,7 @@
 
   function toggleRow(row: NetRow, e: MouseEvent) {
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
-    const preferPcb = app.viewMode === 'pcb' || (row.pcbId != null && row.schId == null) || (!app.schScene && row.pcbId != null);
+    const preferPcb = app.viewMode === 'pcb' || app.viewMode === '3d' || (row.pcbId != null && row.schId == null) || (!app.schScene && row.pcbId != null);
     if (preferPcb && row.pcbId != null) {
       app.setActivePane('pcb');
       app.togglePcbNet(row.pcbId, row.pcbName || row.name, additive);

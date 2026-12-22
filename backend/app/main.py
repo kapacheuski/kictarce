@@ -90,7 +90,7 @@ LOGIN_LIMIT_PER_IP_USER = 5
 LOGIN_LIMIT_PER_IP = 20
 
 # Sub-resources of /api/projects/{project_id}/... (project ids may contain "/").
-PROJECT_SUBRESOURCES = ("files", "link-map", "bom", "stackup", "nets", "scenes")
+PROJECT_SUBRESOURCES = ("files", "link-map", "bom", "stackup", "nets", "scenes", "models3d")
 
 
 def _parse_networks(values: list[str]) -> list[ipaddress._BaseNetwork]:
@@ -1195,6 +1195,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return mgr.get_summary(project_id)
             if resource == "files":
                 return _project_files(mgr, project_id)
+            if resource == "models3d":
+                scene = mgr.get_pcb_scene(project_id)
+                return lib_catalog.resolve_board_models(
+                    _catalog(request), scene.get("footprints", []), mgr.resolve_project_dir(project_id)
+                )
             if resource == "scenes":
                 return _payload_response(request, _scene_payload(mgr, project_id, file_name, kind, sheet))
             if resource in ("link-map", "bom", "nets", "stackup"):
@@ -1207,7 +1212,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return error_response(404, "not_found", f"Not found: {exc}")
             return error_response(404, not_found_code, f"Project not found: {project_id}")
         except FileNotFoundError as exc:
-            return error_response(404, "no_board" if resource in ("stackup", "scenes") else "not_found", str(exc))
+            return error_response(404, "no_board" if resource in ("stackup", "scenes", "models3d") else "not_found", str(exc))
         except PermissionError:
             return error_response(403, "forbidden", "Path is outside configured roots")
         except Exception as exc:

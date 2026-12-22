@@ -114,11 +114,14 @@ export class AppState {
   saving = $state(false);
 
   // navigation / view
-  viewMode = $state<'schematic' | 'split' | 'pcb'>('split');
+  viewMode = $state<'schematic' | 'split' | 'pcb' | '3d'>('split');
   sheetId = $state('');
   activePane = $state<'schematic' | 'pcb'>('schematic');
   splitOrientation = $state<'vertical' | 'horizontal'>('vertical');
   divider = $state(0.5);
+  /** Split view: show the 3D board under the PCB (schematic | PCB / 3D). */
+  split3d = $state(false);
+  divider3d = $state(0.5);
   sidebarLeft = $state(true);
   sidebarRight = $state(true);
   leftWidth = $state(276);
@@ -349,9 +352,10 @@ export class AppState {
 
     const params = new URLSearchParams(window.location.search);
     const urlView = params.get('view');
-    if (urlView && ['schematic', 'split', 'pcb'].includes(urlView)) {
+    if (urlView && ['schematic', 'split', 'pcb', '3d'].includes(urlView)) {
       this.viewMode = urlView as typeof this.viewMode;
     }
+    this.split3d = params.get('split3d') === '1';
     try {
       const project = await fetchProject(projectId);
       if (seq !== this._loadSeq) return;
@@ -983,11 +987,21 @@ export class AppState {
   }
 
   // --- view / navigation ---------------------------------------------
-  setViewMode(mode: 'schematic' | 'split' | 'pcb'): void {
+  setViewMode(mode: 'schematic' | 'split' | 'pcb' | '3d'): void {
     if (this.viewMode === mode) return;
     this.viewMode = mode;
-    if (mode !== 'split') this.activePane = mode;
+    if (mode !== 'split') this.activePane = mode === '3d' ? 'pcb' : mode;
     this.syncUrl();
+  }
+
+  /** 3D button: in split view toggles the 3D pane under the PCB, otherwise 3D only. */
+  toggle3d(): void {
+    if (this.viewMode === 'split') {
+      this.split3d = !this.split3d;
+      this.syncUrl();
+      return;
+    }
+    this.setViewMode('3d');
   }
 
   setSplitOrientation(o: 'vertical' | 'horizontal'): void {
@@ -1144,6 +1158,8 @@ export class AppState {
     const params = new URLSearchParams(window.location.search);
     if (this.projectId) params.set('project', this.projectId);
     params.set('view', this.viewMode);
+    if (this.viewMode === 'split' && this.split3d) params.set('split3d', '1');
+    else params.delete('split3d');
     if (this.sheetId && this.schScene) params.set('sheet', this.sheetId);
     else params.delete('sheet');
     const themeParam = params.get('theme');

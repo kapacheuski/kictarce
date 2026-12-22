@@ -1,4 +1,5 @@
 import type {
+  BoardModelsResponse,
   BomResponse,
   ImportInfo,
   ImportResult,
@@ -71,6 +72,10 @@ export async function fetchSchematicScene(
 
 export async function fetchPcbScene(projectId: string, signal?: AbortSignal): Promise<PcbScene> {
   return getJson<PcbScene>(projectApiPath(projectId, '/scenes/pcb'), signal);
+}
+
+export async function fetchBoardModels(projectId: string, signal?: AbortSignal): Promise<BoardModelsResponse> {
+  return getJson<BoardModelsResponse>(projectApiPath(projectId, '/-/models3d'), signal);
 }
 
 export async function fetchLinkMap(projectId: string, signal?: AbortSignal): Promise<LinkMap> {

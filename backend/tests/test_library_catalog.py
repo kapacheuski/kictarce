@@ -479,3 +479,27 @@ def test_footprint_lookup_ignores_case(libs):
     users = C.footprint_users(cat, "ULS_Test", "R_Test")["users"]
     flagged = {u["name"]: u["caseMismatch"] for u in users}
     assert flagged["UpperLib"] is True and flagged["LowerFp"] is True and flagged["R_Test"] is False
+
+
+def test_board_models_resolution_fallbacks(libs):
+    cat = _catalog(libs)
+    footprints = [
+        {"models": [{"path": "${KICAD_CURRENT_LIB}/packages3d/R.step"}]},
+        # Saved on another machine: matched by its path tail under a 3D root.
+        {"models": [{"path": "C:/Users/someone/uls-hwlib/kicad_lib/packages3d/R.step"}]},
+        # Referenced as .wrl, only .step shipped.
+        {"models": [{"path": "${KIPRJMOD}/3d/p1.wrl"}]},
+        {"models": [{"path": "${UNDEFINED_3D}/nothing_here.step"}]},
+        {"models": [{"path": "kicad-embed://part.stp"}]},
+        {},
+    ]
+    out = C.resolve_board_models(cat, footprints, libs["project"].resolve())["models"]
+    assert out["${KICAD_CURRENT_LIB}/packages3d/R.step"]["modelId"] == "uls:R.step"
+    assert "substituted" not in out["${KICAD_CURRENT_LIB}/packages3d/R.step"]
+    foreign = out["C:/Users/someone/uls-hwlib/kicad_lib/packages3d/R.step"]
+    assert foreign["status"] == "ok" and foreign["modelId"] == "uls:R.step" and foreign["substituted"]
+    alt = out["${KIPRJMOD}/3d/p1.wrl"]
+    assert alt["status"] == "ok" and alt["format"] == "step" and alt["substituted"]
+    assert C.resolve_model_file(cat, alt["modelId"]).name == "p1.step"
+    assert out["${UNDEFINED_3D}/nothing_here.step"]["status"] == "unresolved"
+    assert out["kicad-embed://part.stp"]["modelId"] is None

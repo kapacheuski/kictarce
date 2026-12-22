@@ -13,11 +13,11 @@
   <div class="toolbar-group">
     <div class="breadcrumb">
       <strong>{app.project?.title || app.projectId || 'No project'}</strong>
-      {#if app.viewMode !== 'pcb' && currentSheet}
+      {#if app.viewMode !== 'pcb' && app.viewMode !== '3d' && currentSheet}
         <span>›</span>
         <span class="breadcrumb-chip">p.{currentSheet.page}</span>
         <span>{currentSheet.name}</span>
-      {:else if app.viewMode === 'pcb' && app.pcbScene}
+      {:else if (app.viewMode === 'pcb' || app.viewMode === '3d') && app.pcbScene}
         <span>›</span>
         <span class="breadcrumb-chip">{app.pcbScene.file}</span>
       {/if}

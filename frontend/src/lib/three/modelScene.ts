@@ -145,7 +145,7 @@ function countTriangles(obj: THREE.Object3D): number {
   return Math.round(n);
 }
 
-async function loadModelObject(model: PlacedModel, signal?: AbortSignal): Promise<{ object: THREE.Object3D; triangles: number }> {
+export async function loadModelObject(model: PlacedModel, signal?: AbortSignal): Promise<{ object: THREE.Object3D; triangles: number }> {
   const buffer = await fetchBuffer(model.url, signal);
   const opacity = model.opacity ?? 1;
   if (model.format === 'step') {
@@ -177,7 +177,7 @@ async function loadModelObject(model: PlacedModel, signal?: AbortSignal): Promis
 }
 
 /** KiCad model transform: T(offset) · Rz(-z) · Ry(-y) · Rx(-x) · S(scale). */
-function kicadPlacement(model: PlacedModel): THREE.Matrix4 {
+export function kicadPlacement(model: PlacedModel): THREE.Matrix4 {
   const [ox, oy, oz] = model.offset ?? [0, 0, 0];
   const [rx, ry, rz] = model.rotate ?? [0, 0, 0];
   const [sx, sy, sz] = model.scale ?? [1, 1, 1];
@@ -278,7 +278,7 @@ function boardGroup(fp: FootprintPreview, dark: boolean): THREE.Group {
   return group;
 }
 
-function disposeObject(obj: THREE.Object3D) {
+export function disposeObject(obj: THREE.Object3D) {
   obj.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (mesh.geometry) mesh.geometry.dispose();

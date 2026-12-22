@@ -144,6 +144,9 @@
     <button class:active={app.viewMode === 'pcb'} onclick={() => app.setViewMode('pcb')} title="PCB only (3)">
       <Icon name="pcb" size={13} /> PCB
     </button>
+    <button class:active={app.viewMode === '3d' || (app.viewMode === 'split' && app.split3d)} onclick={() => app.toggle3d()} title={app.viewMode === 'split' ? 'Show the 3D board under the PCB (4)' : '3D board view (4)'} disabled={!!app.project && !app.project.board}>
+      <Icon name="cube" size={13} /> 3D
+    </button>
   </div>
 
   <div class="topbar-actions">

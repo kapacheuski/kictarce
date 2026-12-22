@@ -1034,6 +1034,21 @@ def parse_pcb_board(path: Path) -> tuple[list, dict[str, Any]]:
     return root, {"layers": layers, "titleBlock": title_block}
 
 
+def _board_thickness(root: list) -> float:
+    """Board thickness in mm: ``(general (thickness ...))``, else the stackup sum."""
+    general = sx.child(root, "general")
+    value = sx.to_float(sx.atom(sx.child(general, "thickness"), 1), 0.0) if general else 0.0
+    if value > 0:
+        return round(value, 4)
+    total = 0.0
+    setup = sx.child(root, "setup")
+    stackup = sx.child(setup, "stackup") if setup else None
+    if stackup:
+        for node in sx.children(stackup, "layer"):
+            total += sx.to_float(sx.atom(sx.child(node, "thickness"), 1), 0.0)
+    return round(total, 4) if total > 0 else 1.6
+
+
 def _parse_stackup(root: list) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     setup = sx.child(root, "setup")
@@ -1208,6 +1223,39 @@ def pcb_board_stats(path: Path) -> dict[str, int]:
                         counts["zones"] += 1
     counts["nets"] = len(_net_id_map(root, {}, table))
     return counts
+
+
+def parse_model_refs(root: list) -> list[dict[str, Any]]:
+    """3D model references of a footprint node, as written in the file."""
+    out: list[dict[str, Any]] = []
+    for model in sx.child_all(root, "model"):
+        path = sx.atom(model, 1, "") or ""
+        if not path:
+            continue
+
+        def xyz(name: str, default: float) -> list[float]:
+            node = sx.child(model, name)
+            inner = sx.child(node, "xyz") if node else None
+            if not inner:
+                return [default, default, default]
+            return [sx.to_float(sx.atom(inner, i), default) for i in (1, 2, 3)]
+
+        offset = xyz("offset", 0.0)
+        if not sx.child(model, "offset") and sx.child(model, "at"):
+            # Legacy (at (xyz ...)) offsets are in inches.
+            offset = [round(v * 25.4, 6) for v in xyz("at", 0.0)]
+        opacity_node = sx.child(model, "opacity")
+        out.append(
+            {
+                "path": path,
+                "offset": offset,
+                "scale": xyz("scale", 1.0),
+                "rotate": xyz("rotate", 0.0),
+                "hide": bool(sx.flag_value(model, "hide")),
+                "opacity": sx.to_float(sx.atom(opacity_node, 1), 1.0) if opacity_node else 1.0,
+            }
+        )
+    return out
 
 
 def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dict[str, Any]:
@@ -1512,6 +1560,9 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
                 "properties": properties,
                 "padCount": 0,
             }
+            fp_models = parse_model_refs(node)
+            if fp_models:
+                fp_obj["models"] = fp_models
             fp_bbox = [float("inf"), float("inf"), float("-inf"), float("-inf")]
 
             def fp_add(px: float, py: float) -> None:
@@ -1847,4 +1898,5 @@ def build_pcb_scene(project: ProjectData, board_path: Path | None = None) -> dic
         "graphics": graphics,
         "texts": texts,
         "stackup": _parse_stackup(root),
+        "boardThickness": _board_thickness(root),
     }

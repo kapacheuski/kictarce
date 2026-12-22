@@ -24,6 +24,7 @@ from .pcb import (
     _parse_stroke,
     _pts,
     _transform_fp,
+    parse_model_refs,
 )
 from .schematic import (
     LibSymbol,
@@ -724,39 +725,6 @@ def symbol_preview_in(target: Path, fmt: str, library: str, symbol: str) -> dict
 
 def _footprint_files(target: Path) -> list[Path]:
     return sorted(target.glob("*.kicad_mod"))
-
-
-def parse_model_refs(root: list) -> list[dict[str, Any]]:
-    """3D model references of a footprint node, as written in the file."""
-    out: list[dict[str, Any]] = []
-    for model in sx.child_all(root, "model"):
-        path = sx.atom(model, 1, "") or ""
-        if not path:
-            continue
-
-        def xyz(name: str, default: float) -> list[float]:
-            node = sx.child(model, name)
-            inner = sx.child(node, "xyz") if node else None
-            if not inner:
-                return [default, default, default]
-            return [sx.to_float(sx.atom(inner, i), default) for i in (1, 2, 3)]
-
-        offset = xyz("offset", 0.0)
-        if not sx.child(model, "offset") and sx.child(model, "at"):
-            # Legacy (at (xyz ...)) offsets are in inches.
-            offset = [round(v * 25.4, 6) for v in xyz("at", 0.0)]
-        opacity_node = sx.child(model, "opacity")
-        out.append(
-            {
-                "path": path,
-                "offset": offset,
-                "scale": xyz("scale", 1.0),
-                "rotate": xyz("rotate", 0.0),
-                "hide": bool(sx.flag_value(model, "hide")),
-                "opacity": sx.to_float(sx.atom(opacity_node, 1), 1.0) if opacity_node else 1.0,
-            }
-        )
-    return out
 
 
 EMBED_PREFIX = "kicad-embed://"

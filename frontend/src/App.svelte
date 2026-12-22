@@ -141,6 +141,9 @@
       case '3':
         app.setViewMode('pcb');
         break;
+      case '4':
+        app.toggle3d();
+        break;
       case 'f':
       case 'F':
         app.fitAll();

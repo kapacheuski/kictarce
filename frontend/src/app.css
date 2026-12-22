@@ -860,6 +860,27 @@ input::placeholder {
   height: 2px;
   width: 38px;
 }
+/* Secondary column (PCB over 3D): divider runs across the main split. */
+.workspace .secondary.split-vertical > .split-divider {
+  cursor: col-resize;
+}
+.workspace .secondary.split-vertical > .split-divider .grip {
+  width: 2px;
+  height: 38px;
+}
+.workspace .secondary.split-horizontal > .split-divider {
+  cursor: row-resize;
+}
+.workspace .secondary.split-horizontal > .split-divider .grip {
+  height: 2px;
+  width: 38px;
+}
+.workspace .secondary.split-vertical > .pane-wrap.left {
+  border-right: 1px solid var(--border);
+}
+.workspace .secondary.split-horizontal > .pane-wrap.top {
+  border-bottom: 1px solid var(--border);
+}
 .split-divider:hover .grip {
   background: var(--accent);
 }

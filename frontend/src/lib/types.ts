@@ -455,6 +455,30 @@ export interface PcbFootprint {
   properties: Record<string, string>;
   padCount: number;
   bbox?: { x: number; y: number; w: number; h: number };
+  /** 3D model references as written in the board (unresolved paths). */
+  models?: PcbModelRef[];
+}
+
+export interface PcbModelRef {
+  path: string;
+  offset: [number, number, number];
+  scale: [number, number, number];
+  rotate: [number, number, number];
+  hide: boolean;
+  opacity: number;
+}
+
+/** Server-side resolution of each distinct model path of a board. */
+export interface BoardModelResolution {
+  status: 'ok' | 'missing' | 'unresolved' | 'outside_roots' | 'embedded' | string;
+  modelId: string | null;
+  format: 'step' | 'wrl' | 'wrz' | null;
+  unresolved?: string[];
+  substituted?: boolean;
+}
+
+export interface BoardModelsResponse {
+  models: Record<string, BoardModelResolution>;
 }
 
 export interface PcbGraphic {
@@ -522,6 +546,8 @@ export interface PcbScene {
   graphics: PcbGraphic[];
   texts: PcbText[];
   stackup: Record<string, string>[];
+  /** Board thickness in mm (from the board setup; 1.6 when absent). */
+  boardThickness?: number;
 }
 
 export interface LinkNet {

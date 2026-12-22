@@ -1383,3 +1383,74 @@ def search(catalog: Catalog, query: str, kind: str, sources: list[str] | None = 
         "elapsedMs": round((time.perf_counter() - started) * 1000, 1),
         "librariesSearched": searched,
     }
+
+
+_MODEL_ALT_EXTS = (".step", ".stp", ".wrl", ".wrz")
+
+
+def _alt_ext_paths(raw: str) -> list[str]:
+    stem, dot, ext = raw.rpartition(".")
+    if not dot or f".{ext.lower()}" not in _MODEL_ALT_EXTS:
+        return []
+    return [stem + alt for alt in _MODEL_ALT_EXTS if alt != f".{ext.lower()}"]
+
+
+def _resolve_with_fallbacks(
+    catalog: Catalog, raw: str, variables: dict[str, str], project_dir: Path | None
+) -> tuple[dict[str, Any], bool]:
+    """Resolve ``raw``; on failure try sibling extensions, then path tails.
+
+    Path tails cover boards saved on another machine (``C:/Users/.../packages3d/X.step``)
+    and unknown variables (``${MY_3D}/Pkg.3dshapes/X.wrl``): the last one to three
+    components are looked up below the browsable 3D roots.
+    """
+    res = _resolve_model_path(catalog, raw, variables, project_dir)
+    if res["status"] in ("ok", "embedded") or raw.startswith(L.EMBED_PREFIX):
+        return res, False
+    for alt in _alt_ext_paths(raw):
+        alt_res = _resolve_model_path(catalog, alt, variables, project_dir)
+        if alt_res["status"] == "ok":
+            return alt_res, True
+    parts = [p for p in raw.replace("\\", "/").split("/") if p and not p.startswith("${") and not p.endswith(":")]
+    browsable = [r.path for r in catalog.model_roots.values() if r.browsable]
+    for n in range(min(3, len(parts)), 0, -1):
+        tail = "/".join(parts[-n:])
+        for cand_raw in (tail, *_alt_ext_paths(tail)):
+            for root in browsable:
+                cand = root / cand_raw
+                try:
+                    if L.path_within(cand, catalog.allowed) and cand.is_file():
+                        return {"status": "ok", "unresolved": [], "path": cand.resolve()}, True
+                except OSError:
+                    continue
+    return res, False
+
+
+def resolve_board_models(catalog: Catalog, footprints: list[dict[str, Any]], project_dir: Path | None) -> dict[str, Any]:
+    """Resolve every distinct 3D model path referenced by a board's footprints.
+
+    When the referenced file is missing but a sibling with another 3D extension
+    exists (``.wrl`` referenced, only ``.step`` shipped, or the reverse) the
+    sibling is used and flagged ``substituted``.
+    """
+    variables = L.library_variables(catalog.roots, project_dir)
+    out: dict[str, dict[str, Any]] = {}
+    for fp in footprints:
+        for ref in fp.get("models") or []:
+            raw = ref.get("path") or ""
+            if not raw or raw in out:
+                continue
+            res, substituted = _resolve_with_fallbacks(catalog, raw, variables, project_dir)
+            path: Path | None = res["path"]
+            model_id = model_id_for(catalog, path) if path is not None else None
+            entry: dict[str, Any] = {
+                "status": "ok" if model_id else ("outside_roots" if path is not None else res["status"]),
+                "modelId": model_id,
+                "format": model_format(path) if path is not None else model_format(raw),
+            }
+            if res.get("unresolved"):
+                entry["unresolved"] = res["unresolved"]
+            if substituted:
+                entry["substituted"] = True
+            out[raw] = entry
+    return {"models": out}
