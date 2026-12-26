@@ -650,6 +650,20 @@ export function stackedAlpha(total: number, count: number): number {
 /** Vias and drilled pads belong to all layers: a colour of their own, like plated copper. */
 const THROUGH_HEX = '#d4a017';
 
+/** True when the point lies on an area: on its copper, or only on its border. */
+export function zoneHit(z: { points: number[][]; holes?: number[][][] }, x: number, y: number, tol: number, border: boolean): boolean {
+  if (z.points.length < 3) return false;
+  if (border) {
+    return [z.points, ...(z.holes ?? [])].some((ring) =>
+      ring.some((a, i) => {
+        const b = ring[(i + 1) % ring.length];
+        return distPointSegment(x, y, a[0], a[1], b[0], b[1]) <= tol;
+      }),
+    );
+  }
+  return pointInPolygon(x, y, z.points) && !(z.holes ?? []).some((h) => h.length >= 3 && pointInPolygon(x, y, h));
+}
+
 /** Track net names sit inside the copper: height is 70% of track width. */
 function trackLabelFontSize(trackWidth: number): number {
   return Math.max(0.02, trackWidth * 0.7);
@@ -2407,7 +2421,7 @@ export class SceneViewport {
       .join(',');
     if (!hl) return `none|${state.resolvedTheme}`;
     const byLayer = state.highlightColors !== 'net';
-    return `${hl}|${state.resolvedTheme}|${this.pcbLayerVisibilitySig(state, byLayer)}|${state.highlightFill ?? 0.25}|${byLayer ? `layer:${state.pcbAppearance?.activeSide}` : 'net'}`;
+    return `${hl}|${state.resolvedTheme}|${this.pcbLayerVisibilitySig(state, byLayer)}|${state.pcbAppearance?.zoneMode}|${state.highlightFill ?? 0.25}|${byLayer ? `layer:${state.pcbAppearance?.activeSide}` : 'net'}`;
   }
 
   /** Inputs of the component-selection overlay only. */
@@ -4201,7 +4215,8 @@ export class SceneViewport {
       visibleArcs.sort(byOrder);
 
       // Zones: a light fill, together never stronger than the setting, plus an outline.
-      for (const netId of highlightedNetIds) {
+      const zoneMode = state.pcbAppearance?.zoneMode ?? 'filled';
+      for (const netId of zoneMode === 'hidden' ? [] : highlightedNetIds) {
         const colorHex = highlightMap.get(netId)!;
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const zones = this.zonesByNet.get(netId);
@@ -4211,7 +4226,7 @@ export class SceneViewport {
         for (const z of shown) {
           const flat = z.points.flatMap((p) => [p[0], p[1]]);
           const color = hexToNum(this.highlightCopperHex(z.layer, colorHex));
-          if (alpha > 0) {
+          if (alpha > 0 && zoneMode === 'filled') {
             overlay.poly(flat, true).fill({ color, alpha });
             for (const hole of z.holes ?? []) {
               if (hole.length >= 3) overlay.poly(hole.flatMap((p) => [p[0], p[1]]), true).cut();
@@ -4856,13 +4871,16 @@ export class SceneViewport {
         consider({ kind: 'text', ref: tx.ref, layer: tx.layer, label: tx.text, item: tx }, [tx.layer], 6);
       }
     }
-    if (includeZones) {
+    // An area is only caught as it is drawn: not at all when hidden, at its border when
+    // only the outline shows, and never in the gap round a track.
+    const zoneMode = appearance?.zoneMode ?? 'filled';
+    if (includeZones && zoneMode !== 'hidden' && (appearance?.objectOpacity.zones ?? 1) > 0) {
       for (let i = scene.zones.length - 1; i >= 0; i--) {
         const z = scene.zones[i];
         const bb = this.zoneBBoxes.get(z.id);
         if (!bb) continue;
         if (x < bb[0] - tol || x > bb[2] + tol || y < bb[1] - tol || y > bb[3] + tol) continue;
-        if (z.points.length >= 3 && pointInPolygon(x, y, z.points)) {
+        if (zoneHit(z, x, y, tol, zoneMode === 'outline')) {
           consider(
             {
               kind: 'zone',
