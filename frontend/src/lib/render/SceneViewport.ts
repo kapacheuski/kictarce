@@ -53,6 +53,10 @@ export interface ViewportState {
   selectedRef: string;
   selectedRefs?: string[];
   dimStrength: number;
+  /** Total opacity of the copper areas of a highlighted net, all layers together (0..1). */
+  highlightFill?: number;
+  /** Colour highlighted copper by its layer or by the colour of the net. */
+  highlightColors?: 'layer' | 'net';
   rulerActive: boolean;
   /** Box-select tool on: a plain drag selects instead of panning. */
   boxSelectActive?: boolean;
@@ -633,6 +637,18 @@ function highlightFillHex(colorHex: string, _mode: 'dark' | 'light'): string {
   // darkened so red highlights stay red instead of turning pastel pink.
   return colorHex;
 }
+
+/**
+ * Opacity of one area so that `count` areas on top of each other reach `total`.
+ * A ground net has an area on every layer; without this they add up and hide the tracks.
+ */
+export function stackedAlpha(total: number, count: number): number {
+  const t = Math.max(0, Math.min(1, total));
+  return 1 - Math.pow(1 - t, 1 / Math.max(1, count));
+}
+
+/** Vias and drilled pads belong to all layers: a colour of their own, like plated copper. */
+const THROUGH_HEX = '#d4a017';
 
 /** Track net names sit inside the copper: height is 70% of track width. */
 function trackLabelFontSize(trackWidth: number): number {
@@ -1338,6 +1354,7 @@ export class SceneViewport {
     const sig = [
       scene.revision,
       state.resolvedTheme,
+      state.highlightColors === 'net' ? 'net' : this.pcbLayerVisibilitySig(state, true),
       [...highlightMap.entries()]
         .map(([id, hex]) => `${id}:${hex}:${highlightNames.get(id) || ''}`)
         .sort()
@@ -1391,14 +1408,14 @@ export class SceneViewport {
       const colorHex = highlightMap.get(pad.net);
       const name = highlightNames.get(pad.net) || pad.netName || '';
       if (!colorHex || !name) continue;
-      const fillHex = highlightFillHex(colorHex, themeMode);
+      const fillHex = this.highlightCopperHex(this.padHighlightLayer(pad), colorHex);
       if (
         this.addPadLabel(
           this.pcbOverlayLabels,
           pad,
           name,
           readableTextOn(fillHex),
-          { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
+          { color: themeMode === 'light' ? '#ffffff' : fillHex, width: 1.5 },
           placed,
           2.5,
         )
@@ -1414,7 +1431,7 @@ export class SceneViewport {
       const name = highlightNames.get(tr.net);
       if (!colorHex || !name) continue;
       const fontSizeWorld = trackLabelFontSize(tr.width);
-      const fillHex = highlightFillHex(colorHex, themeMode);
+      const fillHex = this.highlightCopperHex(tr.layer, colorHex);
       if (
         this.addTrackLabelAlong(
           this.pcbOverlayLabels,
@@ -1424,7 +1441,7 @@ export class SceneViewport {
           tr.end[0],
           tr.end[1],
           readableTextOn(fillHex),
-          { color: themeMode === 'light' ? '#ffffff' : colorHex, width: 1.5 },
+          { color: themeMode === 'light' ? '#ffffff' : fillHex, width: 1.5 },
           fontSizeWorld,
           placed,
           2.5,
@@ -2389,7 +2406,8 @@ export class SceneViewport {
       .map((h) => `${h.pcbId}:${h.hex}:${h.name}`)
       .join(',');
     if (!hl) return `none|${state.resolvedTheme}`;
-    return `${hl}|${state.resolvedTheme}|${this.pcbLayerVisibilitySig(state, false)}`;
+    const byLayer = state.highlightColors !== 'net';
+    return `${hl}|${state.resolvedTheme}|${this.pcbLayerVisibilitySig(state, byLayer)}|${state.highlightFill ?? 0.25}|${byLayer ? `layer:${state.pcbAppearance?.activeSide}` : 'net'}`;
   }
 
   /** Inputs of the component-selection overlay only. */
@@ -4118,6 +4136,21 @@ export class SceneViewport {
     return visibleLayers;
   }
 
+  /** Colour of highlighted copper: that of its layer (null = through all layers), or of the net. */
+  private highlightCopperHex(tech: string | null, netHex: string): string {
+    const state = this.lastState;
+    if (!state || state.highlightColors === 'net') return highlightFillHex(netHex, state?.theme.mode ?? 'dark');
+    if (!tech) return THROUGH_HEX;
+    const layer = this.scene?.kind === 'pcb' ? this.scene.layers.find((l) => l.technicalName === tech) : undefined;
+    return state.pcbAppearance?.layerStates[tech]?.color || layer?.color || netHex;
+  }
+
+  /** The layer a pad shows its colour of; null for a pad through the board. */
+  private padHighlightLayer(pad: PcbPad): string | null {
+    const copper = pad.layers.filter((l) => l.endsWith('.Cu'));
+    return copper.length === 1 && !copper[0].includes('*') ? copper[0] : null;
+  }
+
   /** PCB net-highlight layer (geometry + net-name labels). */
   private applyPcbHighlight(): void {
     if (!this.scene || this.scene.kind !== 'pcb' || !this.lastState) return;
@@ -4159,19 +4192,32 @@ export class SceneViewport {
 
       const light = theme.mode === 'light';
       const pcbEdgeWidth = light ? 0.045 : 0.03;
+      // The far layers first, the side you look at on top.
+      const side = state.pcbAppearance?.activeSide ?? 'top';
+      const order = new Map<string, number>();
+      for (const l of visibleLayers) order.set(l, this.layerOrderFor(l, side));
+      const byOrder = (a: { layer: string }, b: { layer: string }) => (order.get(a.layer) ?? 0) - (order.get(b.layer) ?? 0);
+      visibleTracks.sort(byOrder);
+      visibleArcs.sort(byOrder);
 
-      // Zones: low fill emphasis plus a solid outline.
+      // Zones: a light fill, together never stronger than the setting, plus an outline.
       for (const netId of highlightedNetIds) {
         const colorHex = highlightMap.get(netId)!;
-        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const zones = this.zonesByNet.get(netId);
         if (!zones) continue;
-        for (const z of zones) {
-          if (!visibleLayers.has(z.layer) || z.points.length < 3) continue;
+        const shown = zones.filter((z) => visibleLayers.has(z.layer) && z.points.length >= 3).sort(byOrder);
+        const alpha = stackedAlpha(state.highlightFill ?? 0.25, new Set(shown.map((z) => z.layer)).size);
+        for (const z of shown) {
           const flat = z.points.flatMap((p) => [p[0], p[1]]);
-          overlay.poly(flat, true).fill({ color, alpha: light ? 0.28 : 0.12 });
-          overlay.poly(flat, true).stroke({ width: light ? 0.05 : 0.03, color: bright, alpha: 1 });
+          const color = hexToNum(this.highlightCopperHex(z.layer, colorHex));
+          if (alpha > 0) {
+            overlay.poly(flat, true).fill({ color, alpha });
+            for (const hole of z.holes ?? []) {
+              if (hole.length >= 3) overlay.poly(hole.flatMap((p) => [p[0], p[1]]), true).cut();
+            }
+          }
+          overlay.poly(flat, true).stroke({ width: light ? 0.05 : 0.03, color: state.highlightColors === 'net' ? bright : color, alpha: 1 });
         }
       }
 
@@ -4194,15 +4240,13 @@ export class SceneViewport {
         overlay.stroke({ width: w + outlineExtra, color: bright, alpha: 1, cap: 'round', join: 'round' });
       }
       for (const tr of visibleTracks) {
-        const colorHex = hl(tr.net)!;
-        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const color = hexToNum(this.highlightCopperHex(tr.layer, hl(tr.net)!));
         const w = Math.max(0.12, tr.width);
         overlay.moveTo(tr.start[0], tr.start[1]).lineTo(tr.end[0], tr.end[1]);
         overlay.stroke({ width: w, color, alpha: 1, cap: 'round' });
       }
       for (const arc of visibleArcs) {
-        const colorHex = hl(arc.net)!;
-        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const color = hexToNum(this.highlightCopperHex(arc.layer, hl(arc.net)!));
         const w = Math.max(0.12, arc.width);
         overlay.moveTo(arc.points[0][0], arc.points[0][1]);
         for (let i = 1; i < arc.points.length; i++) overlay.lineTo(arc.points[i][0], arc.points[i][1]);
@@ -4212,7 +4256,7 @@ export class SceneViewport {
       // Vias: solid disc with a thin rim.
       for (const netId of highlightedNetIds) {
         const colorHex = highlightMap.get(netId)!;
-        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
+        const color = hexToNum(this.highlightCopperHex(null, colorHex));
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const vias = this.viasByNet.get(netId);
         if (!vias) continue;
@@ -4227,12 +4271,13 @@ export class SceneViewport {
       // fill so the pad/track overlap stays uniform.
       for (const netId of highlightedNetIds) {
         const colorHex = highlightMap.get(netId)!;
-        const color = hexToNum(highlightFillHex(colorHex, theme.mode));
         const bright = hexToNum(highlightEdgeHex(colorHex, theme.mode));
         const pads = this.padsByNet.get(netId);
         if (!pads) continue;
-        for (const pad of pads) {
+        const padOrder = (p: PcbPad) => order.get(this.padHighlightLayer(p) ?? '') ?? 1e6;
+        for (const pad of [...pads].sort((a, b) => padOrder(a) - padOrder(b))) {
           if (!pad.layers.some((l) => visibleLayers.has(l))) continue;
+          const color = hexToNum(this.highlightCopperHex(this.padHighlightLayer(pad), colorHex));
           if (isCirclePad(pad)) {
             const r = Math.max(pad.w, pad.h) / 2;
             overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 1 });

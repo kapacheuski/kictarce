@@ -170,6 +170,10 @@ export class AppState {
   boxSelectMode = $state(false);
   /** How much non-highlighted content is dimmed (veil opacity, 0..0.95). */
   dimStrength = $state(0.66);
+  /** Opacity of the copper areas of a highlighted net, all layers together (0..1). */
+  highlightFill = $state(0.25);
+  /** Colour highlighted copper by its layer or by the colour of the net. */
+  highlightColors = $state<'layer' | 'net'>('layer');
 
   // pcb appearance
   pcbAppearance = $state<PcbAppearance>(defaultAppearance(null));
@@ -220,6 +224,9 @@ export class AppState {
         const val = Number(savedDim);
         if (!Number.isNaN(val)) this.dimStrength = Math.max(0, Math.min(0.95, val));
       }
+      const savedFill = Number(localStorage.getItem('kv-highlight-fill') ?? NaN);
+      if (!Number.isNaN(savedFill)) this.highlightFill = Math.max(0, Math.min(1, savedFill));
+      if (localStorage.getItem('kv-highlight-colors') === 'net') this.highlightColors = 'net';
       const savedLeft = localStorage.getItem('kv-left-width');
       if (savedLeft != null) {
         const val = Number(savedLeft);
@@ -1104,6 +1111,16 @@ export class AppState {
     }
     const n = this.selectedRefs.length;
     if (n > 1) this.showToast(`${n} components selected`, 'info');
+  }
+
+  setHighlightFill(value: number): void {
+    this.highlightFill = Math.max(0, Math.min(1, value));
+    try { localStorage.setItem('kv-highlight-fill', String(this.highlightFill)); } catch {}
+  }
+
+  setHighlightColors(value: 'layer' | 'net'): void {
+    this.highlightColors = value;
+    try { localStorage.setItem('kv-highlight-colors', value); } catch {}
   }
 
   setDimStrength(value: number): void {

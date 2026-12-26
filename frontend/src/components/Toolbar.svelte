@@ -105,6 +105,15 @@
       />
       <span class="dim-val">{Math.round(app.dimStrength * 100)}%</span>
     </label>
+    <label class="dim-control" title="Strength of the copper areas of a highlighted net, all layers together. 0 = only the outline">
+      <span>Fill</span>
+      <input type="range" min="0" max="100" step="5" data-testid="highlight-fill" value={Math.round(app.highlightFill * 100)} oninput={(e) => app.setHighlightFill(Number((e.currentTarget as HTMLInputElement).value) / 100)} />
+      <span class="dim-val">{Math.round(app.highlightFill * 100)}%</span>
+    </label>
+    <div class="segmented" role="group" aria-label="Colours of a highlighted net" title="Colours of a highlighted net. Layer shows on which layer its copper lies; Net uses one colour for the net">
+      <button class:active={app.highlightColors === 'layer'} onclick={() => app.setHighlightColors('layer')}>Layer</button>
+      <button class:active={app.highlightColors === 'net'} onclick={() => app.setHighlightColors('net')}>Net</button>
+    </div>
     {#if app.linkMap?.status === 'mismatch' && app.pcbScene && app.schScene}
       <button
         class="mini-btn"

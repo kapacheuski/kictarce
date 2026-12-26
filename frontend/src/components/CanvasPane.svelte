@@ -82,6 +82,8 @@
       selectedRef: app.selectedRef,
       selectedRefs: [...app.selectedRefs],
       dimStrength: app.dimStrength,
+      highlightFill: app.highlightFill,
+      highlightColors: app.highlightColors,
       rulerActive: app.rulerMode,
       boxSelectActive: app.boxSelectMode,
       units: app.units,
