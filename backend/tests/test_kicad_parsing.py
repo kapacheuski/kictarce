@@ -98,3 +98,35 @@ def test_link_map_normalizes_names_and_matches_refs(project):
     # Schematic local label "/SIG" matches board net "SIG" via normalization.
     assert lm["nets"]["/SIG"]["pcbNetId"] is not None
     assert lm["nets"]["/SIG"]["matchBy"] == "normalized"
+
+
+def test_sheet_used_twice_shows_the_part_names_of_each_use(tmp_path):
+    (tmp_path / "child.kicad_sch").write_text(
+        """(kicad_sch (version 20250114) (generator "eeschema") (uuid "cc") (paper "A4")
+ (lib_symbols (symbol "D:C" (property "Reference" "C" (at 0 0 0))
+  (symbol "C_1_1" (pin passive line (at 0 2 270) (length 1) (name "1") (number "1")))))
+ (symbol (lib_id "D:C") (at 50 50 0) (unit 1) (in_bom yes) (on_board yes) (uuid "s1")
+  (property "Reference" "C36" (at 52 50 0)) (property "Value" "100nF" (at 52 52 0))
+  (instances (project "root" (path "/rr/a1" (reference "C36") (unit 1))
+   (path "/rr/a2" (reference "C62") (unit 1))))))"""
+    )
+    sheet = (
+        '(sheet (at 100 {y}) (size 20 20) (uuid "{u}") (property "Sheetname" "{n}" (at 0 0 0))'
+        ' (property "Sheetfile" "child.kicad_sch" (at 0 0 0)))'
+    )
+    (tmp_path / "root.kicad_pro").write_text("{}")
+    (tmp_path / "root.kicad_sch").write_text(
+        '(kicad_sch (version 20250114) (generator "eeschema") (uuid "rr") (paper "A4") (lib_symbols)'
+        + sheet.format(y=10, u="a1", n="one")
+        + sheet.format(y=50, u="a2", n="two")
+        + ")"
+    )
+    data = load_project(tmp_path, "root")
+    names = []
+    for sheet_id in data.sheets:
+        if sheet_id == data.root_sheet_id:
+            continue
+        sym = build_schematic_scene(data, sheet_id)["symbols"][0]
+        shown = next(f["value"] for f in sym["fields"] if f["name"] == "Reference")
+        names.append((sym["ref"], shown, sym["properties"]["Reference"]))
+    assert sorted(names) == [("C36", "C36", "C36"), ("C62", "C62", "C62")]

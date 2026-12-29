@@ -81,6 +81,7 @@
       highlighted: app.highlighted.map((h) => ({ ...h })),
       selectedRef: app.selectedRef,
       selectedRefs: [...app.selectedRefs],
+      selectedPin: app.selectedPin ? { ...app.selectedPin } : null,
       dimStrength: app.dimStrength,
       highlightFill: app.highlightFill,
       highlightColors: app.highlightColors,
@@ -132,7 +133,8 @@
     if (!app.revealOther || app.viewMode !== 'split' || app.activePane === kind || !app.isPaneVisible(kind)) return;
     const hl = app.highlighted;
     const refs = [...app.selectedRefs];
-    const signature = JSON.stringify(hl.map((h) => [h.key, h.schId, h.pcbId])) + '|' + refs.join(',');
+    const pin = app.selectedPin ? { ...app.selectedPin } : null;
+    const signature = JSON.stringify(hl.map((h) => [h.key, h.schId, h.pcbId])) + '|' + refs.join(',') + (pin ? `|${pin.ref}.${pin.number}` : '');
     if (signature === lastRevealKey) return;
     lastRevealKey = signature;
     const ids = new Set<number>();
@@ -140,7 +142,8 @@
       const id = kind === 'schematic' ? h.schId : h.pcbId;
       if (id != null) ids.add(id);
     }
-    if (ids.size) viewport.fitToNetIds(ids);
+    if (pin) viewport.fitToPin(pin, ids);
+    else if (ids.size) viewport.fitToNetIds(ids);
     else if (refs.length) viewport.fitToRefs(refs);
   });
 

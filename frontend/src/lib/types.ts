@@ -709,6 +709,12 @@ export interface HighlightEntry {
   hex: string;
 }
 
+/** One pin of a part, the same in the schematic and on the board. */
+export interface PinRef {
+  ref: string;
+  number: string;
+}
+
 export interface SelectionInfo {
   pane: 'schematic' | 'pcb';
   kind: string;

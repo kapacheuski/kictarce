@@ -38,6 +38,7 @@ import type {
   PcbTrack,
   PcbVia,
   PcbZone,
+  PinRef,
   SchematicAppearance,
   SchematicLabel,
   SchematicScene,
@@ -52,6 +53,8 @@ export interface ViewportState {
   highlighted: HighlightEntry[];
   selectedRef: string;
   selectedRefs?: string[];
+  /** The pin that was clicked: its mark is wide, those of the other pins are thin. */
+  selectedPin?: PinRef | null;
   dimStrength: number;
   /** Total opacity of the copper areas of a highlighted net, all layers together (0..1). */
   highlightFill?: number;
@@ -186,6 +189,17 @@ function portShapePoints(
   if (pointRight) pts.push([x1, cy]);
   pts.push([tr, y1], [tl, y1]);
   return pts;
+}
+
+/** Frame round a schematic pin: the pin line and the number beside it. */
+export function pinFrame(pin: { x: number; y: number; ex: number; ey: number }): { x: number; y: number; w: number; h: number } {
+  const x0 = Math.min(pin.x, pin.ex), x1 = Math.max(pin.x, pin.ex);
+  const y0 = Math.min(pin.y, pin.ey), y1 = Math.max(pin.y, pin.ey);
+  const side = 0.75, number = 1.5, end = 0.55;
+  // The number stands above a horizontal pin and left of a vertical one.
+  return y1 - y0 > x1 - x0
+    ? { x: x0 - number, y: y0 - end, w: x1 - x0 + number + side, h: y1 - y0 + 2 * end }
+    : { x: x0 - end, y: y0 - number, w: x1 - x0 + 2 * end, h: y1 - y0 + number + side };
 }
 
 /** KiCad pin decoration size (≈ 25 mil, matching eeschema's default). */
@@ -1020,6 +1034,9 @@ export class SceneViewport {
   private selectionRoot = new Container();
   /** Dashed PCB selection boxes, redrawn on zoom so dashes keep their screen size. */
   private selBoxGfx: Graphics | null = null;
+  /** Mark of the clicked pin, redrawn on zoom so it never gets too thin to see. */
+  private pinGfx: Graphics | null = null;
+  private pinGfxScale = 0;
   private selBoxes: { x: number; y: number; w: number; h: number }[] = [];
   private selBoxColor = 0;
   private selBoxScale = 0;
@@ -2318,6 +2335,7 @@ export class SceneViewport {
     this.requestRender();
     if (this.rulerActive) this.updateRulerOverlay();
     if (this.selBoxGfx && this.camera.scale !== this.selBoxScale) this.drawSelectionBoxes();
+    if (this.pinGfx && this.camera.scale !== this.pinGfxScale) this.drawPinMark();
     if (this.kind === 'pcb' && this.initialized && this.scene) {
       this.scheduleTrackLabels();
       if (this.lastState?.highlighted?.length) this.scheduleOverlayLabels();
@@ -2426,7 +2444,8 @@ export class SceneViewport {
 
   /** Inputs of the component-selection overlay only. */
   private selectionSignature(state: ViewportState): string {
-    const refs = [...selectedRefSet(state)].sort().join(',');
+    const pin = this.selectedPinOf(state);
+    const refs = [...selectedRefSet(state)].sort().join(',') + (pin ? `#${pin.ref}.${pin.number}` : '');
     if (!refs) return 'none';
     if (this.kind === 'schematic') {
       const hasHl = state.highlighted.some((h) => h.schId != null);
@@ -2629,10 +2648,65 @@ export class SceneViewport {
     }
   }
 
+  /** The clicked pin, as long as its part is selected. */
+  private selectedPinOf(state: ViewportState): PinRef | null {
+    const pin = state.selectedPin;
+    return pin && selectedRefSet(state).has(pin.ref) ? pin : null;
+  }
+
+  private addPinMark(): void {
+    if (!this.lastState || !this.selectedPinOf(this.lastState)) return;
+    this.pinGfx = new Graphics();
+    this.selectionRoot.addChild(this.pinGfx);
+    this.drawPinMark();
+  }
+
+  /** Wide mark of the clicked pin: round its pad, or a frame round the pin and its number. */
+  private drawPinMark(): void {
+    const g = this.pinGfx;
+    const state = this.lastState;
+    const scene = this.scene;
+    if (!g || g.destroyed || !state || !scene) return;
+    this.pinGfxScale = this.camera.scale;
+    g.clear();
+    const pin = this.selectedPinOf(state);
+    if (!pin) return;
+    const px = 1 / Math.max(1e-6, this.camera.scale);
+    // Yellow in both themes: the red of the light theme is lost on a highlighted net.
+    const light = state.theme.mode === 'light';
+    const color = hexToNum(light ? '#f0a000' : state.theme.selection);
+    const back = hexToNum(light ? '#2a1c00' : state.theme.canvasBg);
+    if (scene.kind === 'schematic') {
+      const w = Math.max(0.22, 2.5 * px);
+      for (const sym of scene.symbols) {
+        if (sym.ref !== pin.ref) continue;
+        for (const p of sym.pins) {
+          if (p.number !== pin.number || p.hidden) continue;
+          const f = pinFrame(p);
+          g.roundRect(f.x, f.y, f.w, f.h, 0.4).fill({ color, alpha: 0.16 });
+          g.roundRect(f.x, f.y, f.w, f.h, 0.4).stroke({ width: w, color, alpha: 1 });
+        }
+      }
+      return;
+    }
+    const visible = this.pcbVisibleLayers(scene, state);
+    const w = Math.max(0.1, 4 * px);
+    for (const pad of this.padsByFootprint.get(pin.ref) || []) {
+      if (pad.number !== pin.number || !pad.layers.some((l) => visible.has(l))) continue;
+      const polys = isCirclePad(pad)
+        ? [circleFlat(pad.x, pad.y, Math.max(pad.w, pad.h) / 2 + w / 2, 24)]
+        : padWorldFillPolys(pad);
+      // A dark rim keeps the mark apart from bright copper.
+      for (const pts of polys) g.poly(pts, true).stroke({ width: w + 2 * px, color: back, alpha: 1, join: 'round' });
+      for (const pts of polys) g.poly(pts, true).stroke({ width: w, color, alpha: 1, join: 'round' });
+    }
+  }
+
   private clearRoot(root: Container): void {
     if (root === this.selectionRoot) {
       this.selBoxGfx = null;
       this.selBoxes = [];
+      this.pinGfx = null;
     }
     const children = [...root.children];
     root.removeChildren();
@@ -3283,6 +3357,7 @@ export class SceneViewport {
         .roundRect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad, 1.0)
         .stroke({ width: 0.06, color, alpha: 1 });
     }
+    this.addPinMark();
   }
 
   /** Schematic net-highlight layer. */
@@ -4333,6 +4408,8 @@ export class SceneViewport {
       .filter((fp): fp is PcbFootprint => !!fp);
     const selPads = selectedRefs.flatMap((ref) => this.padsByFootprint.get(ref) || []);
     const hasComponentSelection = selectedFootprints.length > 0 || selPads.length > 0;
+    // With one pin clicked the other pins of the part step back.
+    const edge = this.selectedPinOf(state) ? 0.025 : 0.08;
     const visibleLayers = this.pcbVisibleLayers(scene, state);
     const color = hexToNum(theme.selection);
     const layerColorHex = (tech: string): string =>
@@ -4414,12 +4491,12 @@ export class SceneViewport {
           const r = Math.max(pad.w, pad.h) / 2;
           overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color: padColor, alpha: 1 });
           drawPadDrill(overlay, pad, holeColor);
-          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
+          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: edge, color, alpha: 1 });
         } else {
           const polys = padWorldFillPolys(pad);
           for (const pts of polys) overlay.poly(pts, true).fill({ color: padColor, alpha: 1 });
           drawPadDrill(overlay, pad, holeColor);
-          for (const pts of polys) overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
+          for (const pts of polys) overlay.poly(pts, true).stroke({ width: edge, color, alpha: 1 });
         }
       }
     } else if (hasHighlight) {
@@ -4431,11 +4508,11 @@ export class SceneViewport {
         if (isCirclePad(pad)) {
           const r = Math.max(pad.w, pad.h) / 2;
           overlay.poly(circleFlat(pad.x, pad.y, r, 16), true).fill({ color, alpha: 0.18 });
-          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: 0.08, color, alpha: 1 });
+          overlay.poly(circleFlat(pad.x, pad.y, r + 0.02, 16), true).stroke({ width: edge, color, alpha: 1 });
         } else {
           for (const pts of padWorldFillPolys(pad)) {
             overlay.poly(pts, true).fill({ color, alpha: 0.18 });
-            overlay.poly(pts, true).stroke({ width: 0.08, color, alpha: 1 });
+            overlay.poly(pts, true).stroke({ width: edge, color, alpha: 1 });
           }
         }
       }
@@ -4527,6 +4604,7 @@ export class SceneViewport {
         overlayTexts.addChild(t);
       }
     }
+    this.addPinMark();
   }
 
   /** Track-label inputs: everything that affects labels except opacities. */
@@ -4926,6 +5004,38 @@ export class SceneViewport {
       this.height,
       70,
     );
+    this.autoFit = false;
+    cameraCache.set(this.sceneKey, this.camera.clone());
+    this.applyCamera();
+  }
+
+  /** Show the clicked pin: with its whole net if that is small enough to see the pin, else with its part. */
+  fitToPin(pin: PinRef, netIds: Set<number>): void {
+    let part: number[] | undefined = this.refBBoxes.get(pin.ref);
+    if (this.scene?.kind === 'schematic') {
+      // Of a part drawn in several units, the unit with this pin.
+      const unit = this.scene.symbols.find((s) => s.ref === pin.ref && s.pins.some((p) => p.number === pin.number));
+      if (unit) part = [unit.bbox.x, unit.bbox.y, unit.bbox.x + unit.bbox.w, unit.bbox.y + unit.bbox.h];
+    }
+    if (!part) {
+      if (netIds.size) this.fitToNetIds(netIds);
+      return;
+    }
+    const size = (b: number[]) => Math.max(b[2] - b[0], b[3] - b[1]);
+    const limit = this.kind === 'schematic' ? 110 : 30;
+    for (const id of netIds) {
+      const net = this.netBBoxes.get(id);
+      if (net && size(net) <= limit) {
+        this.fitToNetIds(new Set([id]));
+        return;
+      }
+    }
+    // A small part is shown with what is around it.
+    const least = this.kind === 'schematic' ? 55 : 8;
+    const w = Math.max(least, part[2] - part[0]);
+    const h = Math.max(least, part[3] - part[1]);
+    const box = { x: (part[0] + part[2] - w) / 2, y: (part[1] + part[3] - h) / 2, w, h };
+    this.camera.fit(box, this.width, this.height, 70);
     this.autoFit = false;
     cameraCache.set(this.sceneKey, this.camera.clone());
     this.applyCamera();

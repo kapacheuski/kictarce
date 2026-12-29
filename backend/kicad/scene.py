@@ -248,6 +248,10 @@ def _symbol_scene(
             }
         else:
             sym_bbox = {"x": sym.x - 1, "y": sym.y - 1, "w": 2, "h": 2}
+        # A sheet that is used twice stores the name of one use only: show the one of this use.
+        for f in fields_out:
+            if f["name"] == "Reference" and ref:
+                f["value"] = ref
         symbols_out.append(
             {
                 "id": sym.uuid,
@@ -272,7 +276,7 @@ def _symbol_scene(
                 "net": symbol_net,
                 "netName": symbol_net_name,
                 "fields": fields_out,
-                "properties": {k: v.get("value", "") for k, v in props.items()},
+                "properties": {k: ref if k == "Reference" and ref else v.get("value", "") for k, v in props.items()},
                 "shapes": shapes_out,
                 "pins": pin_records_out,
                 "showPinNames": not (lib.pin_names_hidden if lib else True),

@@ -9,6 +9,15 @@
     return app.linkMap?.refs?.[ref] ?? null;
   });
 
+  /** "U5 pin K8 · VDD33" of the clicked pin. */
+  const pinText = $derived.by(() => {
+    const pin = app.selectedPin;
+    if (!pin || pin.ref !== sel?.ref) return '';
+    const name = app.schScene?.symbols.filter((s) => s.ref === pin.ref).flatMap((s) => s.pins).find((p) => p.number === pin.number)?.name
+      || app.pcbScene?.pads.find((p) => p.ref === pin.ref && p.number === pin.number)?.pinFunction || '';
+    return `${pin.ref} pin ${pin.number}${name && name !== '~' && name !== pin.number ? ` · ${name}` : ''}`;
+  });
+
   const propRows = $derived.by(() => {
     if (!sel) return [];
     const props = sel.properties || {};
@@ -93,7 +102,7 @@
 
     <div class="badge-row">
       {#if sel.ref}
-        <span class="badge accent">{sel.ref}</span>
+        <span class="badge accent" title={pinText ? 'The clicked pin' : undefined}>{pinText || sel.ref}</span>
       {/if}
       {#if sel.pane}
         <span class="badge">{sel.pane === 'schematic' ? 'SCH' : 'PCB'}</span>

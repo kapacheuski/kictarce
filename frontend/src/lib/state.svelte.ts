@@ -16,6 +16,7 @@ import {
 import type {
   BomResponse,
   HighlightEntry,
+  PinRef,
   HoverInfo,
   LayerState,
   LinkMap,
@@ -158,6 +159,8 @@ export class AppState {
   set selectedRef(value: string) {
     this.selectedRefs = value ? [value] : [];
   }
+  /** The clicked pin; it counts only while its part is selected. */
+  selectedPin = $state<PinRef | null>(null);
   selection = $state<SelectionInfo | null>(null);
   hover = $state<HoverInfo | null>(null);
   bomGroupByPart = $state(false);
@@ -1327,6 +1330,7 @@ export class AppState {
   }
 
   toggleSchNet(netId: number | null, netName: string | null, additive = false): void {
+    this.selectedPin = null;
     if (netId == null && !netName) return;
     const link = this.linkEntryForSch(netId, netName);
     const key = link?.schematicName || link?.pcbName || netName || `sch:${netId}`;
@@ -1353,6 +1357,7 @@ export class AppState {
   }
 
   togglePcbNet(netId: number | null, netName: string | null, additive = false): void {
+    this.selectedPin = null;
     if (netId == null && !netName) return;
     const link = this.linkEntryForPcb(netId, netName);
     const key = link?.schematicName || link?.pcbName || netName || `pcb:${netId}`;
@@ -1421,6 +1426,7 @@ export class AppState {
   }
 
   clearHighlights(): void {
+    this.selectedPin = null;
     this.highlighted = [];
     this.syncUrl();
   }
@@ -1461,6 +1467,7 @@ export class AppState {
   }
 
   selectFootprintByRef(ref: string): void {
+    this.selectedPin = null;
     const fp = this.pcbScene?.footprints.find((f) => f.ref === ref);
     if (!fp) {
       // Still allow selecting schematic ref if board hasn't one.
@@ -1537,6 +1544,7 @@ export class AppState {
   }
 
   selectRefs(refs: string[], primary?: string): void {
+    this.selectedPin = null;
     const unique = [...new Set(refs.filter(Boolean))];
     if (!unique.length) {
       this.selectedRefs = [];
@@ -1586,7 +1594,23 @@ export class AppState {
     // it is already open, and can be opened manually.
   }
 
+  /** The pin of a click on a pad or a schematic pin, null for anything else. */
+  private pinOf(hit: any): PinRef | null {
+    const number = hit?.kind === 'pad' || hit?.kind === 'pin' ? String(hit.item?.number ?? '') : '';
+    return number && hit.ref ? { ref: hit.ref, number } : null;
+  }
+
   handleSchematicHit(hit: any, additive: boolean): void {
+    this.applySchematicHit(hit, additive);
+    this.selectedPin = this.pinOf(hit);
+  }
+
+  handlePcbHit(hit: any, additive: boolean): void {
+    this.applyPcbHit(hit, additive);
+    this.selectedPin = this.pinOf(hit);
+  }
+
+  private applySchematicHit(hit: any, additive: boolean): void {
     if (!hit) {
       if (!additive) {
         this.clearHighlights();
@@ -1639,7 +1663,7 @@ export class AppState {
     }
   }
 
-  handlePcbHit(hit: any, additive: boolean): void {
+  private applyPcbHit(hit: any, additive: boolean): void {
     if (!hit) {
       if (!additive) {
         this.clearHighlights();
